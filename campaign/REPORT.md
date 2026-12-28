@@ -201,8 +201,27 @@ pigeons and random 3-SAT up to 120 variables: both engines of dratify and both m
 accept all of them. Those two passes are outside the 1,593 and are counted in the results under
 `lookalike_` and `large_solver_`.
 
+## LRAT certificates
+
+Added on 2026-12-28, with `check_proof(..., lrat=)`. `gen_lrat.py` asks something else than the
+corners above: whether the certificate says why the verdict holds. Two judges read each one
+together with the formula's text. `tests/lrat_reference.py` is a strict checker written for the
+tests. `LRAT.check` is the one in the standard library of Lean 4.37.1, and it is verified.
+
+6,000 instances, 925,575 steps, seed 20261228. Both judges accepted the certificate of each of the
+2,371 proofs dratify accepts, 938 of which have RAT steps, and neither found a refutation in the other
+3,629. Asking for a certificate changed no field of a result. The self-test plants 12 mistakes, such
+as numbering the clauses without the tautologies the parser drops, and both judges flag every one.
+
+A yes from Lean is a theorem about the formula, so for those 2,371 `ok=True` no longer rests on
+dratify or on the oracle, only on Lean and the few lines that read the DIMACS file.
+
+The checker records reasons now, so the first eight generators were run again on it: every count is
+the one in `campaign/results/`.
+
 ## What was not checked
 
+- `cake_lpr` and `lrat-check` on the LRAT certificates: neither is installed here.
 - `rate` with no `-p`, and drat-trim's `-p`, `-u` and `-O`, its binary reading, and any commit but
   2e3b2dc.
 - Binary DRAT, which dratify does not read.
