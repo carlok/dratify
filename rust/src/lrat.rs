@@ -5,13 +5,14 @@
 //! The same design as `src/dratify/lrat.py`, which describes the format and says
 //! what a certificate holds that the proof does not. In short: a literal that
 //! becomes true at the root gets a clause of its own, which later hints name;
-//! input tautologies are deleted at the start and those of the proof left out;
-//! and after the conflict nothing is added but the empty clause.
+//! input tautologies are deleted at the start and those of the proof left out; an
+//! input clause that repeats a literal is replaced by one that does not; and after
+//! the conflict nothing is added but the empty clause.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use crate::checker::{key, Prop, NONE};
+use crate::checker::{distinct, key, Prop, NONE};
 use crate::{neg, var_of, Lit};
 
 /// The LRAT side of a `Checker`: it watches and writes, and decides nothing.
@@ -36,32 +37,39 @@ fn is_tautology(lits: &[Lit]) -> bool {
 }
 
 impl Certificate {
-    /// `left_out` has the places of the file's clauses that are not in `clauses`.
-    pub(crate) fn new(clauses: &[Vec<Lit>], left_out: &[u64]) -> Self {
+    /// `left_out` has the places of the file's clauses that are not in `clauses`,
+    /// and `repeats` of those that are there without a literal they repeat.
+    pub(crate) fn new(clauses: &[Vec<Lit>], left_out: &[u64], repeats: &[u64]) -> Self {
         let mut void: BTreeSet<u64> = left_out.iter().copied().collect();
-        let mut ids = Vec::with_capacity(clauses.len());
+        let repeats: BTreeSet<u64> = repeats.iter().copied().collect();
+        let mut c = Self {
+            out: String::new(),
+            ids: Vec::with_capacity(clauses.len()),
+            unit: Vec::new(),
+            rooted: 0,
+            last: (clauses.len() + void.len()) as u64,
+            ending: None,
+            seen: Vec::new(),
+        };
         let mut n = 0;
         for clause in clauses {
             n += 1;
             while void.contains(&n) {
                 n += 1;
             }
-            if is_tautology(clause) {
-                void.insert(n);
-                ids.push(0);
+            let once = distinct(clause);
+            let id = if is_tautology(clause) {
+                0
+            } else if once.len() < clause.len() || repeats.contains(&n) {
+                c.add(&once, std::iter::once(n as i64))
             } else {
-                ids.push(n);
+                n
+            };
+            if id != n {
+                void.insert(n);
             }
+            c.ids.push(id);
         }
-        let mut c = Self {
-            out: String::new(),
-            ids,
-            unit: Vec::new(),
-            rooted: 0,
-            last: n.max(void.last().copied().unwrap_or(0)),
-            ending: None,
-            seen: Vec::new(),
-        };
         if !void.is_empty() {
             c.delete(void);
         }
@@ -157,12 +165,12 @@ impl Certificate {
             return;
         }
         let mut line: Vec<i64> = hints.iter().map(|&n| n as i64).collect();
-        for (h, why) in candidates {
-            let n = self.ids[*h as usize] as i64;
-            if n != 0 {
-                line.push(-n);
-                line.extend(why.iter().map(|&n| n as i64));
-            }
+        let mut named: Vec<(u64, &[u64])> =
+            candidates.iter().map(|(h, why)| (self.ids[*h as usize], &why[..])).collect();
+        named.sort_unstable();
+        for (n, why) in named.into_iter().filter(|c| c.0 != 0) {
+            line.push(-(n as i64));
+            line.extend(why.iter().map(|&n| n as i64));
         }
         let n = self.add(lits, line.into_iter());
         self.ids.push(n);
@@ -303,6 +311,18 @@ mod tests {
          "3 -3 0 1 2 0 1 -2 0 -1 2 0 -1 -2 0 1 -1 0",
          "1 0 0",
          "6 d 1 6 0 / 7 1 0 2 3 0 / 8 0 7 4 5 0"),
+        ("a unit clause that repeats its literal",
+         "1 1 0 -1 0",
+         "0",
+         "3 1 0 1 0 / 3 d 1 0 / 4 0 3 2 0"),
+        ("repeated literals among tautologies",
+         "1 -1 0 2 1 2 0 1 -2 0 -1 2 0 -2 -1 -1 -2 0 2 2 -2 0",
+         "1 0 0",
+         "7 2 1 0 2 0 / 8 -2 -1 0 5 0 / 8 d 1 2 5 6 0 / 9 1 0 7 3 0 / 10 0 9 4 8 0"),
+        ("a repeated literal among the candidates",
+         "1 2 1 0 1 3 0",
+         "-1 -2 -3 0",
+         "3 1 2 0 1 0 / 3 d 1 0 / 4 -1 -2 -3 0 -2 -3 0"),
         ("a tautology in the proof",
          "1 2 0 1 -2 0 -1 2 0 -1 -2 0",
          "3 -3 0 1 0 0",
@@ -367,26 +387,40 @@ mod tests {
         deletion.into_iter().zip(written.iter().map(|c| lits(c))).collect()
     }
 
-    /// A checker for `cnf` read as `parse_dimacs` does, which drops tautologies.
+    fn nvars(cnf: &str) -> u32 {
+        clauses(cnf).iter().flatten().map(|d| d.unsigned_abs() as u32).max().unwrap_or(0)
+    }
+
+    /// A checker for `cnf` read as `parse_dimacs` does: without the tautologies, and
+    /// without a second occurrence of a literal.
     fn checker(cnf: &str, apply_deletions: bool) -> Checker {
-        let (mut kept, mut left_out, mut nvars) = (vec![], vec![], 0);
-        for (i, clause) in clauses(cnf).iter().enumerate() {
-            nvars = clause.iter().map(|d| d.unsigned_abs() as u32).fold(nvars, u32::max);
-            if clause.iter().any(|d| clause.contains(&-d)) {
-                left_out.push(i as u64 + 1);
-            } else {
-                kept.push(lits(clause));
+        let (mut kept, mut left_out, mut repeats) = (vec![], vec![], vec![]);
+        for (clause, place) in clauses(cnf).iter().zip(1..) {
+            let mut once = clause.clone();
+            let mut seen = std::collections::HashSet::new();
+            once.retain(|d| seen.insert(*d));
+            if once.iter().any(|d| once.contains(&-d)) {
+                left_out.push(place);
+                continue;
             }
+            if once.len() < clause.len() {
+                repeats.push(place);
+            }
+            kept.push(lits(&once));
         }
-        Checker::with_lrat(nvars, &kept, true, apply_deletions, &left_out)
+        Checker::with_lrat(nvars(cnf), &kept, true, apply_deletions, &left_out, &repeats)
     }
 
     #[test]
     fn the_certificate_of_each_case() {
         for (name, cnf, proof, want) in CASES {
-            let mut c = checker(cnf, true);
-            c.check(&steps(proof));
-            assert_eq!(c.take_lrat().trim_end().replace('\n', " / "), *want, "{name}");
+            // and the same without a parser, with every clause as the file has it
+            let whole: Vec<_> = clauses(cnf).iter().map(|c| lits(c)).collect();
+            let whole = Checker::with_lrat(nvars(cnf), &whole, true, true, &[], &[]);
+            for mut c in [checker(cnf, true), whole] {
+                c.check(&steps(proof));
+                assert_eq!(c.take_lrat().trim_end().replace('\n', " / "), *want, "{name}");
+            }
         }
     }
 

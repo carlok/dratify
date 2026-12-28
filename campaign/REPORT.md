@@ -208,12 +208,15 @@ corners above: whether the certificate says why the verdict holds. Two judges re
 together with the formula's text. `tests/lrat_reference.py` is a strict checker written for the
 tests. `LRAT.check` is the one in the standard library of Lean 4.37.1, and it is verified.
 
-6,000 instances, 925,575 steps, seed 20261228. Both judges accepted the certificate of each of the
-2,371 proofs dratify accepts, 938 of which have RAT steps, and neither found a refutation in the other
-3,629. Asking for a certificate changed no field of a result. The self-test plants 12 mistakes, such
-as numbering the clauses without the tautologies the parser drops, and both judges flag every one.
+6,000 instances, 926,129 steps, seed 20261228. Both judges accepted the certificate of each of the
+2,364 proofs dratify accepts, 894 of which have RAT steps, and neither found a refutation in the other
+3,636. Asking for a certificate changed no field of a result. The self-test plants 13 mistakes, such
+as numbering the clauses without the tautologies the parser drops, and both judges flag 12 of them.
+The other is to use an input clause such as `1 1 0` as the unit clause it is. Lean accepts that. A
+checker that counts literals would not, so the strict judge counts them, and the certificate replaces
+such a clause before it is used.
 
-A yes from Lean is a theorem about the formula, so for those 2,371 `ok=True` no longer rests on
+A yes from Lean is a theorem about the formula, so for those 2,364 `ok=True` no longer rests on
 dratify or on the oracle, only on Lean and the few lines that read the DIMACS file.
 
 The checker records reasons now, so the first eight generators were run again on it: every count is

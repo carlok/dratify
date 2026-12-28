@@ -106,7 +106,7 @@ class CNF:
     """
 
     __slots__ = ("nvars", "clauses", "comments", "_names", "header_mismatch",
-                 "_tautologies")
+                 "_parsed")
 
     def __init__(self, nvars: int = 0) -> None:
         self.nvars = nvars
@@ -124,10 +124,11 @@ class CNF:
         #: because both were fed the *re-serialised* formula and so agreed.
         self.header_mismatch: tuple[int, int] | None = None
         self._names: dict[int, str] = {}
-        #: Which clauses of the parsed text were tautologies, counting from 1.
-        #: They are not in `clauses`, and an LRAT certificate refers to a clause
-        #: by its place in the file.
-        self._tautologies: list[int] = []
+        #: What `parse_dimacs` changed, if anything: see `_places`. The places of
+        #: the tautologies, those of the clauses with a repeated literal, and the
+        #: clauses that came of it.
+        self._parsed: tuple[tuple[int, ...], tuple[int, ...],
+                            tuple[tuple[int, ...], ...]] | None = None
 
     # -- construction -------------------------------------------------------
 
@@ -246,8 +247,22 @@ class CNF:
         f.clauses = list(self.clauses)
         f.comments = list(self.comments)
         f._names = dict(self._names)
-        f._tautologies = list(self._tautologies)
+        f._parsed = getattr(self, "_parsed", None)
         return f
+
+    def _places(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """What `clauses` does not show of the formula's text, by place from 1.
+
+        First the tautologies, which are not in `clauses`, then the clauses with a
+        repeated literal, which are there without the repetition. An LRAT
+        certificate needs both, since it names a clause by its place. The text is
+        the one that was parsed until `clauses` changes, and then what `save`
+        writes, which hides nothing.
+        """
+        parsed = getattr(self, "_parsed", None)     # an older pickle has none
+        if parsed is None or parsed[2] != tuple(self.clauses):
+            return (), ()
+        return parsed[:2]
 
     # -- serialisation ------------------------------------------------------
 
@@ -348,9 +363,14 @@ def parse_dimacs(text: str, strict: bool = False) -> CNF:
     pending: list[int] = []
     header_line = 0
 
+    tautologies: list[int] = []
+    repeats: list[int] = []
+
     def clause_read() -> None:
         if not f.add_dimacs(pending):
-            f._tautologies.append(len(f.clauses) + len(f._tautologies) + 1)
+            tautologies.append(len(f.clauses) + len(tautologies) + 1)
+        elif len(f.clauses[-1]) < len(pending):
+            repeats.append(len(f.clauses) + len(tautologies))
 
     for lineno, raw in enumerate(_lines(text), 1):
         line = raw.strip(_LINE_SPACE)
@@ -427,8 +447,10 @@ def parse_dimacs(text: str, strict: bool = False) -> CNF:
         if strict:
             raise ValueError("input ends with an unterminated clause")
         clause_read()
+    if tautologies or repeats:
+        f._parsed = tuple(tautologies), tuple(repeats), tuple(f.clauses)
     if declared_vars is not None and declared_clauses is not None:
-        found_clauses = len(f.clauses) + len(f._tautologies)
+        found_clauses = len(f.clauses) + len(tautologies)
         if declared_vars != f.nvars or declared_clauses != found_clauses:
             if strict:
                 raise ValueError(

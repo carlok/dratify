@@ -28,6 +28,8 @@ What the certificate says and the proof does not:
 * Input tautologies are deleted at the start, and tautologies among the steps
   are left out. Neither can prove anything, and checkers do not agree on whether
   a RAT step has to answer for one.
+* An input clause that repeats a literal is replaced, also at the start, by one
+  that does not. Checkers do not agree on whether `1 1 0` is a unit clause.
 * After the conflict nothing is added but the empty clause.
 """
 
@@ -45,7 +47,7 @@ if TYPE_CHECKING:
 class Certificate:
     """The LRAT side of a `DRATChecker`: it watches and writes, and decides nothing."""
 
-    __slots__ = ("_out", "_prop", "_ids", "_unit", "_last", "_final")
+    __slots__ = ("_out", "_prop", "_ids", "_unit", "_last", "_final", "_torn")
 
     def __init__(self, out: TextIO, prop: "_Prop", formula: CNF) -> None:
         self._out = out
@@ -56,31 +58,54 @@ class Certificate:
         self._unit: dict[int, int] = {}
         #: hints for the empty clause, from the root conflict until they are written
         self._final: list[int] | None = None
-        # Clauses go by their place in the file, and the parser left some out.
-        void = set(formula._tautologies)
+        #: a line could not be written
+        self._torn = False
+        # Clauses go by their place in the text, which `clauses` does not show
+        # where the parser left one out or took a repeated literal from it.
+        void, repeats = map(set, formula._places())
+        self._last = len(formula.clauses) + len(void)
         n = 0
         for clause in formula.clauses:
             n += 1
             while n in void:
                 n += 1
-            lits = set(clause)
+            lits = dict.fromkeys(clause)
             if any(l ^ 1 in lits for l in lits):
                 void.add(n)
-            self._ids.append(0 if n in void else n)
-        self._last = max(n, max(void, default=0))
+                self._ids.append(0)
+            elif n in repeats or len(lits) < len(clause):
+                void.add(n)
+                self._ids.append(self._add(lits, (n,)))
+            else:
+                self._ids.append(n)
         if void:
             self._delete(sorted(void))
 
     # -- lines --------------------------------------------------------------
 
+    def _write(self, line: str) -> None:
+        self._torn = True
+        self._out.write(line + "\n")
+        self._torn = False
+
     def _add(self, lits: Iterable[int], hints: Iterable[int]) -> int:
         self._last += 1
         line = [self._last, *map(to_dimacs, lits), 0, *hints, 0]
-        self._out.write(" ".join(map(str, line)) + "\n")
+        self._write(" ".join(map(str, line)))
         return self._last
 
     def _delete(self, ids: Iterable[int]) -> None:
-        self._out.write(f"{self._last} d {' '.join(map(str, ids))} 0\n")
+        self._write(f"{self._last} d {' '.join(map(str, ids))} 0")
+
+    def whole(self) -> None:
+        """Refuse to go on when a line could not be written.
+
+        The certificate lacks it, and the step it was for was left half done, so
+        the checker may lack the clause too.
+        """
+        if self._torn:
+            raise RuntimeError("an LRAT line could not be written, and the check "
+                               "it belongs to cannot go on")
 
     # -- what the checker tells ---------------------------------------------
 
@@ -112,9 +137,9 @@ class Certificate:
             self._ids.append(0)
             return
         line = list(hints)
-        for h, why in candidates:
-            if self._ids[h]:
-                line += (-self._ids[h], *why)
+        for n, why in sorted((self._ids[h], why) for h, why in candidates):
+            if n:
+                line += (-n, *why)
         self._ids.append(self._add(lits, line))
 
     def root(self, conflict: bool) -> None:

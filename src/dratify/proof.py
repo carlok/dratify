@@ -516,7 +516,9 @@ class DRATChecker:
     ``reached_empty=True`` without the proof being read at all.
 
     ``lrat`` is a text stream for an LRAT certificate of the accepted steps; see
-    `dratify.lrat`.  It has no part in any verdict.
+    `dratify.lrat`.  It has no part in any verdict.  When it raises, so does the
+    step, and the checker refuses to go on: it may lack the clause by then, and
+    the certificate lacks the line.
     """
 
     def __init__(self, formula: CNF, check_rat: bool = True,
@@ -690,6 +692,8 @@ class DRATChecker:
         Python reads a negative index from the end of an array, so an unchecked
         literal is not an error here, it is a wrong answer.
         """
+        if self._lrat is not None:
+            self._lrat.whole()
         self._validate_next(self.result.steps + 1, kind, lits)
         return self._step(kind, lits)
 
@@ -795,6 +799,8 @@ class DRATChecker:
             self._root_conflict = True
 
     def check(self, steps: Iterable[tuple[str, Sequence[int]]]) -> CheckResult:
+        if self._lrat is not None:
+            self._lrat.whole()
         shaped = map(_validate_shape, steps)
         if self._input_refuted:
             # The proof goes unread, but what `check_proof` would refuse is still
@@ -960,9 +966,9 @@ def check_proof(
     checker such as ``cake_lpr`` can check in turn. It refutes the formula when
     the result is ``ok``, and stops short of the empty clause otherwise. Clauses go
     by number, so check it against the text the formula was parsed from, or
-    against `write_dimacs` output for a formula built in Python. Both checkers
-    write the same one. A native module can be too old to, and then ``"auto"``
-    means the Python checker here.
+    against `write_dimacs` output for a formula built in Python or changed since.
+    Both checkers write the same one. A native module can be too old to, and then
+    ``"auto"`` means the Python checker here.
 
     ``engine`` selects the implementation: ``"native"`` (Rust), ``"python"``,
     or ``"auto"`` -- native when the module is built, Python otherwise.
@@ -1019,8 +1025,9 @@ def check_proof(
 #:
 #: The registered module must expose `check_proof` with the same signature as
 #: the built-in native path below. If it has `check_proof_lrat` too, which also
-#: takes the places of the clauses the parser left out and returns the result with
-#: an LRAT certificate, it is used for `check_proof(..., lrat=)`.
+#: takes the places of the clauses the parser left out and of those it took a
+#: repeated literal from, and returns the result with an LRAT certificate, it is
+#: used for `check_proof(..., lrat=)`.
 _registered_native = None
 
 
@@ -1084,14 +1091,12 @@ def _native_check(formula: CNF, steps, check_rat: bool, apply_deletions: bool,
     if used is None:
         used = _validate_clauses(formula)
 
-    args = {"nvars": used,
-            "clauses": [list(c) for c in formula.clauses],
-            "left_out": list(formula._tautologies),
-            "steps": [(kind == "d", list(lits)) for kind, lits in steps],
-            "check_rat": check_rat,
-            "apply_deletions": apply_deletions}
-    if lrat is None:
-        del args["left_out"]
+    args = {"nvars": used, "clauses": [list(c) for c in formula.clauses]}
+    if lrat is not None:
+        args["left_out"], args["repeats"] = map(list, formula._places())
+    args |= {"steps": [(kind == "d", list(lits)) for kind, lits in steps],
+             "check_rat": check_rat,
+             "apply_deletions": apply_deletions}
     try:
         raw = (native.check_proof if lrat is None
                else native.check_proof_lrat)(*args.values())

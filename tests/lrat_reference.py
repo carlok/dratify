@@ -5,12 +5,13 @@
 It reads the DIMACS text and the certificate text itself, holds clauses in a
 dict of tuples, and shares no code with the package. Real LRAT checkers differ in
 what they forgive: a hint that is already satisfied, hints after the conflict, a
-missing candidate that happens to be a tautology. This one forgives nothing, so
-what passes here is within what each of them accepts:
+missing candidate that happens to be a tautology, a unit clause that repeats its
+literal. This one forgives nothing, so what passes here is within what each of them
+accepts:
 
 * additions are numbered from one past the formula's last clause, without a gap;
-* a hint names a live clause that is unit at that moment, and the last one is
-  falsified;
+* a hint names a live clause that is unit at that moment, counting its literals and
+  not only the different ones, and the last hint is falsified;
 * a RAT line names every live clause with the pivot's negation, in order, and
   gives hints for each one unless the assumptions already satisfy it;
 * a deletion names live clauses, and nothing follows the empty clause.
@@ -44,7 +45,7 @@ def follow(db: dict[int, tuple[int, ...]], false: set[int],
     for at, hint in enumerate(hints, 1):
         if hint not in db:
             raise Rejected(f"hint {hint} names no live clause")
-        free = {l for l in db[hint] if l not in false}
+        free = [l for l in db[hint] if l not in false]
         if not free:
             if at != len(hints):
                 raise Rejected(f"hints go on after the conflict in {hint}")
@@ -68,6 +69,8 @@ def check_line(db: dict[int, tuple[int, ...]], clause: list[int],
         if cut != len(hints):
             raise Rejected("candidates listed after the conflict")
         return
+    if cut:
+        raise Rejected("hints that end in no conflict")
     if not clause:
         raise Rejected("the empty clause was not derived")
     groups: list[tuple[int, list[int]]] = []

@@ -156,22 +156,27 @@ print(result.ok)              # True  -- and proof.lrat says why, step by step
 Two checkers that read it are `LRAT.check` in the standard library of Lean 4.35
 and later, and [`cake_lpr`](https://github.com/tanyongkiam/cake_lpr), which takes
 `problem.cnf proof.lrat`. Each comes with a proof that what it accepts is
-unsatisfiable. They read `problem.cnf` themselves and refuse a certificate that is
-wrong, so by then nothing in this package has to be trusted.
+unsatisfiable, and refuses a certificate that is wrong, so by then nothing in this
+package has to be trusted. `LRAT.check` takes a formula and not a file, so something
+has to read `problem.cnf` for it. `campaign/lrat_referee.lean` is a short program
+that does.
 
 - The certificate is text. `cake_lsr`, the faster checker in the same repository as
   `cake_lpr`, reads only binary LRAT.
 - Clauses go by their number in the file, so give the other checker the same file.
-  A formula built in Python goes by what `write_dimacs` writes.
+  A formula built in Python, or changed after it was read, goes by what
+  `write_dimacs` writes.
 - Both engines write the same certificate, byte for byte. A `cdclkit-native` built
   on an older version of the crate cannot, and `engine="auto"` is Python then.
-- Expect it to take about a third longer than a plain check, and the certificate to
-  be 2 to 4 times the size of the proof.
+- Expect it to take about a third longer than a plain check. For 32 proofs from
+  CaDiCaL and kissat the certificate was 1.5 to 4.3 times the size of the proof. A
+  short proof can have a much longer one, as every literal that propagation finds in
+  the formula gets a line.
 - When `ok` is false the certificate stops short of the empty clause, and proves
   nothing.
 
 Lean's is the one tried here: `campaign/gen_lrat.py` had it judge 6,000
-certificates, and `campaign/lrat_referee.lean` is the short program that asks it.
+certificates.
 
 ## Two engines, and that is the point
 

@@ -7,12 +7,14 @@
     python -m campaign.gen_lrat --lean "lean +leanprover/lean4:v4.37.1"
 
 Aimed at the certificate that ``check_proof(..., lrat=)`` writes: the numbers of
-clauses when the parser dropped tautologies, facts that hold at the root, RAT
-steps with candidates that need hints, are satisfied or were deleted, variables
-the formula does not have, and proofs that stop short or fail.
+clauses when the parser dropped tautologies, clauses that repeat a literal, facts
+that hold at the root, RAT steps with candidates that need hints, are satisfied or
+were deleted, variables the formula does not have, and proofs that stop short or
+fail.
 
 Two judges read every certificate with the formula's text, and neither shares code
-with dratify. ``tests/lrat_reference.py`` is strict: a hint too many is an error.
+with dratify. ``tests/lrat_reference.py`` is strict: a hint too many is an error,
+and so is a unit clause that has its literal twice.
 ``LRAT.check`` in Lean's standard library (``lrat_referee.lean``) is verified, so
 its yes is a theorem. Both must accept the certificate of every proof dratify
 accepts. When dratify says no, the certificate must hold up to where it ends, and
@@ -64,6 +66,7 @@ REQUIRED = (
     "not_refuted",
     "failed_step",
     "formula_with_tautologies",
+    "formula_with_repeated_literals",
     "variable_not_in_the_formula",
     "deletions_ignored",
     "lines_add",
@@ -108,6 +111,9 @@ def grow(rng):
     for _ in range(rng.choice((0, 0, 0, 1, 2))):
         v = rng.randint(1, n)
         rows.insert(rng.randint(0, len(rows)), [v, *clause(1), -v])
+    for _ in range(rng.choice((0, 0, 0, 1, 2, 5))):
+        row = rng.choice(rows)
+        row.insert(rng.randint(0, len(row)), rng.choice(row))
     cnf = f"p cnf {n} {len(rows)}\n" + "".join(
         " ".join(map(str, r)) + " 0\n" for r in rows)
 
@@ -166,6 +172,8 @@ def tally(cnt, cnf, steps, result, lrat):
     cnt["refuted_by_propagation_alone"] += result.ok and not result.steps
     cnt["failed_step"] += result.failed_step != -1
     cnt["formula_with_tautologies"] += cnf.count("\n") - 1 > len(formula.clauses)
+    cnt["formula_with_repeated_literals"] += any(
+        len(set(row)) < len(row) for row in map(str.split, cnf.splitlines()[1:]))
     cnt["variable_not_in_the_formula"] += any(
         l >> 1 >= top for _, lits in steps[:result.steps] for l in lits)
     cnt["deletions_ignored"] += result.ignored_deletions
@@ -243,7 +251,10 @@ def run(seed, instances, lean, certificate=Certificate):
         said = strict(cnf, lrat)
         if said != ("refuted" if result.ok else "not refuted"):
             found[f"strict, ok={result.ok}: {said.split(':')[0]}"].append((i, cnf, lrat))
-        cases.append((i, cnf, lrat, result.ok))
+        if lrat:
+            cases.append((i, cnf, lrat, result.ok))
+        else:       # it claims nothing, and Lean's parser takes no empty file
+            cnt["empty_certificates"] += 1
     answers = ask_lean(lean, [c[1:3] for c in cases]) if cases else []
     for (i, cnf, lrat, ok), said in zip(cases, answers or ()):
         cnt[f"lean_{said.split()[0].lower()}"] += 1
@@ -256,13 +267,26 @@ def run(seed, instances, lean, certificate=Certificate):
 # -- self-test ---------------------------------------------------------------
 
 def stubs():
-    """Certificates with one mistake each, all of which both judges must notice."""
+    """Certificates with one mistake each, all of which both judges must notice.
+
+    One is for the strict judge alone, as Lean keeps the literals of a clause as a
+    set. It is the one for the checkers that do not.
+    """
 
     class CountsWhatWasKept(Certificate):
         """Numbers the clauses dratify holds, not those of the file."""
         def __init__(self, out, prop, formula):
             formula = formula.copy()
-            formula._tautologies = []
+            formula._parsed = None
+            super().__init__(out, prop, formula)
+
+    class RepeatsKept(Certificate):
+        """Names a clause that repeats a literal as if it did not."""
+        judges = ("strict",)
+
+        def __init__(self, out, prop, formula):
+            formula = formula.copy()
+            formula._parsed = formula._places()[0], (), tuple(formula.clauses)
             super().__init__(out, prop, formula)
 
     class HintsReversed(Certificate):
@@ -323,9 +347,10 @@ def self_test(seed, instances, lean):
         _, found, _ = run(seed, instances, lean, stub)
         by = {judge: sum(len(v) for k, v in found.items() if k.startswith(judge))
               for judge in ("strict", "lean")}
-        failed |= not all(by.values())
+        missed = [j for j in getattr(stub, "judges", by) if not by[j]]
+        failed |= bool(missed)
         print(f"{stub.__name__:22} strict {by['strict']:4}  lean {by['lean']:4} -> "
-              f"{'flagged by both' if all(by.values()) else 'NOT FLAGGED BY BOTH'}")
+              f"{'NOT FLAGGED BY ' + ', '.join(missed) if missed else 'flagged'}")
     _, _, zero = run(seed, 0, lean)
     print(f"zero instances: {len(zero)} categories at zero")
     failed |= len(zero) != len(REQUIRED)

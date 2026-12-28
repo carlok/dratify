@@ -225,6 +225,93 @@ class TestTautologies(unittest.TestCase):
         self.assertFalse(reference.check(cnf, lrat))
 
 
+class TestRepeatedLiterals(unittest.TestCase):
+    """`1 1 0` is the clause (1), and a checker may count two literals in it.
+
+    The first line for such a clause gives it without the repetition, which every
+    checker accepts, and the original goes.
+    """
+
+    def test_in_a_unit_clause(self):
+        r, lrat = certify("p cnf 1 2\n1 1 0\n-1 0\n", "0\n")
+        self.assertTrue(r.ok)
+        self.assertEqual(lrat, "3 1 0 1 0\n3 d 1 0\n4 0 3 2 0\n")
+
+    def test_among_tautologies(self):
+        cnf = "p cnf 2 6\n1 -1 0\n2 1 2 0\n1 -2 0\n-1 2 0\n-2 -1 -1 -2 0\n2 2 -2 0\n"
+        r, lrat = certify(cnf, "1 0\n0\n")
+        self.assertTrue(r.ok)
+        self.assertTrue(lrat.startswith(
+            "7 2 1 0 2 0\n8 -2 -1 0 5 0\n8 d 1 2 5 6 0\n"), lrat)
+        self.assertTrue(reference.check(cnf, lrat))
+
+    def test_among_the_candidates_of_a_rat_line(self):
+        """Which go by number, and the clause has a new one."""
+        cnf = "p cnf 3 2\n1 2 1 0\n1 3 0\n"
+        _, lrat = certify(cnf, "-1 -2 -3 0\n")
+        self.assertEqual(lrat, "3 1 2 0 1 0\n3 d 1 0\n4 -1 -2 -3 0 -2 -3 0\n")
+        self.assertFalse(reference.check(cnf, lrat))
+
+    def test_written_into_the_clauses_directly(self):
+        f = CNF()
+        f.clauses += [(2, 0, 2), (0, 3), (1, 2), (1, 3, 1)]
+        out = io.StringIO()
+        self.assertTrue(check_proof(f, "1 0\n0\n", lrat=out).ok)
+        self.assertTrue(reference.check(f.to_dimacs(), out.getvalue()))
+
+
+class TestWhichText(unittest.TestCase):
+    """LRAT goes by a clause's place in a file, so which file has to be clear.
+
+    It is the text the formula was parsed from, until the formula changes. From
+    then on it is what `save` writes, where a clause can have another place.
+    """
+
+    CNF = ("p cnf 3 8\n1 -1 0\n1 2 0\n1 -2 1 0\n3 -1 -3 0\n-1 2 0\n-1 -2 0\n"
+           "2 -2 1 0\n2 3 0\n")
+
+    def judged(self, f: CNF, text: str) -> bool:
+        out = io.StringIO()
+        r = check_proof(f, "1 0\n0\n", lrat=out)
+        self.assertEqual(reference.check(text, out.getvalue()), r.ok)
+        return r.ok
+
+    def test_the_text_it_was_parsed_from(self):
+        f = parse_dimacs(self.CNF)
+        self.assertTrue(self.judged(f, self.CNF))
+        self.assertTrue(self.judged(f.copy(), self.CNF))
+
+    def test_what_save_writes_once_it_has_changed(self):
+        changes = {
+            "added": lambda f: f.add_dimacs([-1, 3]),
+            "written first": lambda f: f.clauses.insert(0, (1, 5)),
+            "taken away": lambda f: f.clauses.pop(),
+            "in another order": lambda f: f.clauses.reverse(),
+            "exchanged": lambda f: f.clauses.__setitem__(-1, (5,)),
+        }
+        for name, change in changes.items():
+            for copy in (False, True):
+                with self.subTest(name, copy=copy):
+                    f = parse_dimacs(self.CNF)
+                    change(f)
+                    f = f.copy() if copy else f
+                    self.assertTrue(self.judged(f, f.to_dimacs()))
+
+    def test_a_change_to_a_copy_only(self):
+        f = parse_dimacs(self.CNF)
+        g = f.copy()
+        g.add_dimacs([-1, 3])
+        self.assertTrue(self.judged(f, self.CNF))
+        self.assertTrue(self.judged(g, g.to_dimacs()))
+
+    def test_a_formula_pickled_by_an_older_version(self):
+        """Which had no such slot, and `copy` works on it as it did."""
+        f = parse_dimacs(self.CNF)
+        del f._parsed
+        for g in (f, f.copy()):
+            self.assertTrue(self.judged(g, g.to_dimacs()))
+
+
 class TestAProofThatFails(unittest.TestCase):
     def test_a_rejected_step(self):
         r, lrat = certify("p cnf 3 1\n1 2 0\n", "-1 -2 0\n-1 3 0\n0\n")
@@ -281,6 +368,26 @@ class TestWhereItGoes(unittest.TestCase):
         self.assertTrue(checker.check([]).ok)
         self.assertTrue(reference.check(SQUARE, out.getvalue()), "written once")
 
+    def test_nothing_goes_on_after_a_line_that_was_not_written(self):
+        """Its step is half done: the clause may be missing, and so is the line."""
+        class Full(io.StringIO):
+            def write(self, text):
+                if self.tell() >= room:
+                    raise OSError("no space left")
+                return super().write(text)
+
+        steps = parse_proof("1 0\n0\n")
+        for room in (0, 1):                 # for (1), and for the empty clause
+            with self.subTest(room=room):
+                checker = DRATChecker(parse_dimacs(SQUARE), lrat=Full())
+                with self.assertRaises(OSError):
+                    for kind, lits in steps:
+                        checker.check_step(kind, lits)
+                for more in (lambda: checker.check_step("a", ()),
+                             lambda: checker.check([])):
+                    with self.assertRaisesRegex(RuntimeError, "LRAT line"):
+                        more()
+
     def test_a_checker_of_an_input_that_is_refuted_already(self):
         cnf = "p cnf 1 2\n1 0\n-1 0\n"
         out = io.StringIO()
@@ -332,12 +439,13 @@ class TestEngines(unittest.TestCase):
         register_native(self.New)
         for engine in ("auto", "native"):
             with self.subTest(engine):
-                r, lrat = certify("p cnf 2 2\n2 -2 0\n1 0\n", "d 1 0\n",
+                r, lrat = certify("p cnf 2 3\n2 -2 0\n1 0\n1 1 0\n", "d 1 0\n",
                                   engine=engine, check_rat=False)
                 self.assertEqual((r.reason, lrat), ("it said so", "a certificate\n"))
-                # variables, clauses, places of those left out, steps, options
-                self.assertEqual(self.New.asked,
-                                 (1, [[0]], [1], [(True, [0])], False, True))
+                # variables, clauses, the places of those left out and of those
+                # that repeat a literal, steps, options
+                self.assertEqual(self.New.asked, (1, [[0], [0]], [1], [3],
+                                                  [(True, [0])], False, True))
 
     def test_what_a_native_checker_returns_is_checked(self):
         fields = self.New.fields
@@ -359,7 +467,7 @@ class TestEngines(unittest.TestCase):
             def check_proof_lrat(clauses):
                 raise AssertionError("not reached")
         register_native(Other)
-        with self.assertRaisesRegex(TypeError, "clauses, left_out, steps"):
+        with self.assertRaisesRegex(TypeError, "clauses, left_out, repeats, steps"):
             certify(SQUARE, "1 0\n0\n")
 
     def test_an_unknown_engine_is_still_unknown(self):
@@ -399,7 +507,9 @@ class TestTheReference(unittest.TestCase):
                 ("5 1 0 1 3 0\n", "3 is not unit"),
                 ("5 1 0 1 1 2 0\n", "1 is already satisfied"),
                 ("5 1 0 1 2 3 0\n", "go on after the conflict"),
-                ("5 1 0 1 0\n", r"candidates \[\], not \[3, 4\]"),
+                ("5 1 0 0\n", r"candidates \[\], not \[3, 4\]"),
+                ("5 1 0 1 0\n", "hints that end in no conflict"),
+                ("5 3 1 0 1 0\n", "hints that end in no conflict"),
                 ("5 1 0 1 2 -3 -4 0\n", "after the conflict"),
                 ("5 1 0 -4 -3 0\n", r"candidates \[4, 3\], not \[3, 4\]"),
                 ("5 1 0 -3 -4 0\n", "no conflict for candidate 3"),
@@ -414,6 +524,13 @@ class TestTheReference(unittest.TestCase):
                 with self.assertRaisesRegex(reference.Rejected, why):
                     reference.check(SQUARE, lrat)
         self.assertTrue(reference.check(SQUARE, "5 1 0 1 2 0\n6 0 5 3 4 0\n"))
+
+    def test_it_counts_literals(self):
+        """(1 1) is unit to a checker that keeps sets, and to no other."""
+        cnf = "p cnf 1 2\n1 1 0\n-1 0\n"
+        with self.assertRaisesRegex(reference.Rejected, "1 is not unit"):
+            reference.check(cnf, "3 0 1 2 0\n")
+        self.assertTrue(reference.check(cnf, "3 1 0 1 0\n4 0 3 2 0\n"))
 
 
 class TestRandomProofs(unittest.TestCase):
@@ -432,6 +549,9 @@ class TestRandomProofs(unittest.TestCase):
         for _ in range(rng.choice((0, 0, 1, 2))):          # tautologies
             v = rng.randint(1, n)
             rows.insert(rng.randint(0, len(rows)), [v, *clause(1, n), -v])
+        for _ in range(rng.choice((0, 0, 1, 3))):          # a literal twice
+            row = rng.choice(rows)
+            row.insert(rng.randint(0, len(row)), rng.choice(row))
         cnf = f"p cnf {n} {len(rows)}\n" + "".join(
             " ".join(map(str, r)) + " 0\n" for r in rows)
         checker = DRATChecker(parse_dimacs(cnf))

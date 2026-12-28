@@ -294,7 +294,7 @@ pub(crate) fn key(lits: &[Lit]) -> Vec<Lit> {
 
 /// `lits` without repeated literals, first occurrences kept in order.
 /// Borrows when there is nothing to remove, which is almost every step.
-fn distinct(lits: &[Lit]) -> Cow<'_, [Lit]> {
+pub(crate) fn distinct(lits: &[Lit]) -> Cow<'_, [Lit]> {
     let repeats = if lits.len() <= 16 {
         (1..lits.len()).any(|i| lits[..i].contains(&lits[i]))
     } else {
@@ -347,13 +347,14 @@ impl Checker {
     ///
     /// LRAT names a clause by its place in the DIMACS file, counting from 1. If
     /// `clauses` leaves out some of the file's, as a parser that drops tautologies
-    /// does, `left_out` has their places. Leaving a clause out is never unsound.
+    /// does, `left_out` has their places. If it has some without a literal that the
+    /// file repeats, `repeats` has theirs. Neither can make a certificate unsound.
     ///
     /// ```
     /// use dratify::Checker;
     /// // (a ∨ b) (a ∨ ¬b) (¬a ∨ b) (¬a ∨ ¬b)
     /// let formula = vec![vec![0, 2], vec![0, 3], vec![1, 2], vec![1, 3]];
-    /// let mut c = Checker::with_lrat(2, &formula, true, true, &[]);
+    /// let mut c = Checker::with_lrat(2, &formula, true, true, &[], &[]);
     /// assert!(c.check(&[(false, vec![0]), (false, vec![])]).ok);
     /// assert_eq!(c.take_lrat(), "5 1 0 1 2 0\n6 0 5 3 4 0\n");
     /// ```
@@ -363,9 +364,10 @@ impl Checker {
         check_rat: bool,
         apply_deletions: bool,
         left_out: &[u64],
+        repeats: &[u64],
     ) -> Self {
         let mut c = Self::new(nvars, clauses, check_rat, apply_deletions);
-        let mut lrat = Certificate::new(clauses, left_out);
+        let mut lrat = Certificate::new(clauses, left_out, repeats);
         lrat.root(&c.prop, c.root_conflict);
         c.lrat = Some(lrat);
         c
