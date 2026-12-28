@@ -56,6 +56,8 @@ description — do not paraphrase.
 
 - **Acceptance:** Matching change in the other file; `tests/test_differential.py`
   passes in CI differential job or via `make native && make test-native`.
+- **Open:** only the Python checker writes LRAT certificates. That changes no
+  verdict, so the two still agree on every field of the result.
 
 ## Starter prompt
 

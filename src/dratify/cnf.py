@@ -105,7 +105,8 @@ class CNF:
     represent it.
     """
 
-    __slots__ = ("nvars", "clauses", "comments", "_names", "header_mismatch")
+    __slots__ = ("nvars", "clauses", "comments", "_names", "header_mismatch",
+                 "_tautologies")
 
     def __init__(self, nvars: int = 0) -> None:
         self.nvars = nvars
@@ -123,6 +124,10 @@ class CNF:
         #: because both were fed the *re-serialised* formula and so agreed.
         self.header_mismatch: tuple[int, int] | None = None
         self._names: dict[int, str] = {}
+        #: Which clauses of the parsed text were tautologies, counting from 1.
+        #: They are not in `clauses`, and an LRAT certificate refers to a clause
+        #: by its place in the file.
+        self._tautologies: list[int] = []
 
     # -- construction -------------------------------------------------------
 
@@ -241,6 +246,7 @@ class CNF:
         f.clauses = list(self.clauses)
         f.comments = list(self.comments)
         f._names = dict(self._names)
+        f._tautologies = list(self._tautologies)
         return f
 
     # -- serialisation ------------------------------------------------------
@@ -341,7 +347,11 @@ def parse_dimacs(text: str, strict: bool = False) -> CNF:
     declared_vars = declared_clauses = None
     pending: list[int] = []
     header_line = 0
-    tautologies = 0  # clauses read but dropped by CNF.add
+
+    def clause_read() -> None:
+        if not f.add_dimacs(pending):
+            f._tautologies.append(len(f.clauses) + len(f._tautologies) + 1)
+
     for lineno, raw in enumerate(_lines(text), 1):
         line = raw.strip(_LINE_SPACE)
         if not line:
@@ -401,8 +411,7 @@ def parse_dimacs(text: str, strict: bool = False) -> CNF:
             except ValueError:
                 raise ValueError(f"line {lineno}: bad token {tok!r}") from None
             if d == 0:
-                if not f.add_dimacs(pending):
-                    tautologies += 1
+                clause_read()
                 pending = []
             else:
                 # Same bound as the header: a literal is untrusted too, and
@@ -417,10 +426,9 @@ def parse_dimacs(text: str, strict: bool = False) -> CNF:
     if pending:
         if strict:
             raise ValueError("input ends with an unterminated clause")
-        if not f.add_dimacs(pending):
-            tautologies += 1
+        clause_read()
     if declared_vars is not None and declared_clauses is not None:
-        found_clauses = len(f.clauses) + tautologies
+        found_clauses = len(f.clauses) + len(f._tautologies)
         if declared_vars != f.nvars or declared_clauses != found_clauses:
             if strict:
                 raise ValueError(
