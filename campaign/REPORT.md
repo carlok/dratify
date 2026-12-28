@@ -212,9 +212,9 @@ tests. `LRAT.check` is the one in the standard library of Lean 4.37.1, and it is
 2,364 proofs dratify accepts, 894 of which have RAT steps, and neither found a refutation in the other
 3,636. Asking for a certificate changed no field of a result. The self-test plants 13 mistakes, such
 as numbering the clauses without the tautologies the parser drops, and both judges flag 12 of them.
-The other is to use an input clause such as `1 1 0` as the unit clause it is. Lean accepts that. A
-checker that counts literals would not, so the strict judge counts them, and the certificate replaces
-such a clause before it is used.
+The other is to use an input clause such as `1 1 0` as the unit clause it is. Lean accepts that. By
+their sources, `cake_lpr` and drat-trim's `lrat-check` count the literals and would not. So the strict
+judge counts them too, and the certificate replaces such a clause before it is used.
 
 A yes from Lean is a theorem about the formula, so for those 2,364 `ok=True` no longer rests on
 dratify or on the oracle, only on Lean and the few lines that read the DIMACS file.
@@ -224,7 +224,8 @@ the one in `campaign/results/`.
 
 ## What was not checked
 
-- `cake_lpr` and `lrat-check` on the LRAT certificates: neither is installed here.
+- `cake_lpr` and `lrat-check` on the LRAT certificates: neither is installed here, and only their
+  sources were read.
 - `rate` with no `-p`, and drat-trim's `-p`, `-u` and `-O`, its binary reading, and any commit but
   2e3b2dc.
 - Binary DRAT, which dratify does not read.

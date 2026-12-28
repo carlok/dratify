@@ -166,6 +166,9 @@ that does.
 - Clauses go by their number in the file, so give the other checker the same file.
   A formula built in Python, or changed after it was read, goes by what
   `write_dimacs` writes.
+- By its source, `cake_lpr` wants one clause on each line and a header that is right.
+  For a file that is not like that, write a new one with `write_dimacs`, and read that
+  one for the check.
 - Both engines write the same certificate, byte for byte. A `cdclkit-native` built
   on an older version of the crate cannot, and `engine="auto"` is Python then.
 - Expect it to take about a third longer than a plain check. For 32 proofs from

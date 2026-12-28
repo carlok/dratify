@@ -29,7 +29,7 @@ What the certificate says and the proof does not:
   are left out. Neither can prove anything, and checkers do not agree on whether
   a RAT step has to answer for one.
 * An input clause that repeats a literal is replaced, also at the start, by one
-  that does not. Checkers do not agree on whether `1 1 0` is a unit clause.
+  that does not. To Lean `1 1 0` is a unit clause. `cake_lpr` counts two literals.
 * After the conflict nothing is added but the empty clause.
 """
 
