@@ -42,6 +42,23 @@ assert!(c.check_step(false, &[]));   // and then so is the empty clause
 Checking is **forward**: every step is verified in order rather than working
 backwards from the empty clause, so a corrupted step is caught where it occurs.
 
+## LRAT certificates
+
+`Checker::with_lrat` checks the same way and writes down why each step holds, as
+LRAT, which a verified checker can check in turn. `take_lrat` gives the text.
+
+```rust
+use dratify::Checker;
+
+let formula = vec![vec![0, 2], vec![0, 3], vec![1, 2], vec![1, 3]];
+let mut c = Checker::with_lrat(2, &formula, true, true, &[]);
+assert!(c.check(&[(false, vec![0]), (false, vec![])]).ok);
+assert_eq!(c.take_lrat(), "5 1 0 1 2 0\n6 0 5 3 4 0\n");
+```
+
+Clauses go by their place in the DIMACS file. The last argument has the places of
+those the parser left out, such as tautologies.
+
 ## Companion Python package
 
 This crate is the accelerator behind the [`dratify`](https://pypi.org/project/dratify/)

@@ -960,8 +960,9 @@ def check_proof(
     checker such as ``cake_lpr`` can check in turn. It refutes the formula when
     the result is ``ok``, and stops short of the empty clause otherwise. Clauses go
     by number, so check it against the text the formula was parsed from, or
-    against `write_dimacs` output for a formula built in Python. Only the Python
-    checker writes one, so ``"auto"`` means that one here.
+    against `write_dimacs` output for a formula built in Python. Both checkers
+    write the same one. A native module can be too old to, and then ``"auto"``
+    means the Python checker here.
 
     ``engine`` selects the implementation: ``"native"`` (Rust), ``"python"``,
     or ``"auto"`` -- native when the module is built, Python otherwise.
@@ -985,24 +986,24 @@ def check_proof(
 
     if engine not in ("auto", "native", "python"):
         raise ValueError(f"unknown checker engine {engine!r}")
-    if lrat is not None:
-        if engine == "native":
-            raise ValueError("the native checker does not write LRAT; use "
-                             "engine='auto' or 'python'")
-        engine = "python"
-    if engine in ("auto", "native"):
-        native = _native_check(formula, steps, check_rat, apply_deletions, used)
-        if native is not None:
-            return native
-        if engine == "native":
-            from . import _nativeinfo as _n
+    native = None if engine == "python" else _native_module()
+    if engine == "native" and native is None:
+        from . import _nativeinfo as _n
 
-            raise RuntimeError(_n.BUILD_HINT)
+        raise RuntimeError(_n.BUILD_HINT)
+    if lrat is not None and not hasattr(native, "check_proof_lrat"):
+        if engine == "native":
+            raise ValueError(f"the native checker {native!r} does not write LRAT; "
+                             f"use engine='auto' or 'python'")
+        native = None
 
     sink = (open(lrat, "w", encoding="ascii", newline="\n")
             if isinstance(lrat, (str, os.PathLike))
             else contextlib.nullcontext(lrat))
     with sink as out:
+        if native is not None:
+            return _native_check(formula, steps, check_rat, apply_deletions,
+                                 used, out, native)
         checker = DRATChecker(formula, check_rat=check_rat,
                               apply_deletions=apply_deletions, lrat=out,
                               _used=used)
@@ -1017,7 +1018,9 @@ def check_proof(
 #: checker, which is roughly 15x slower (see bench/repro.py).
 #:
 #: The registered module must expose `check_proof` with the same signature as
-#: the built-in native path below.
+#: the built-in native path below. If it has `check_proof_lrat` too, which also
+#: takes the places of the clauses the parser left out and returns the result with
+#: an LRAT certificate, it is used for `check_proof(..., lrat=)`.
 _registered_native = None
 
 
@@ -1067,29 +1070,41 @@ _NATIVE_FIELDS = ("ok", "reason", "steps", "rup_steps", "rat_steps",
 
 
 def _native_check(formula: CNF, steps, check_rat: bool, apply_deletions: bool,
-                  used: int | None = None):
+                  used: int | None = None, lrat: TextIO | None = None,
+                  native=None):
     """Run the native checker, or return None when it is unavailable.
 
     It is given the variables the clauses use and not `formula.nvars`, as the
     Python checker sizes itself: it grows for a step's literals, and a count on a
     `CNF` is free to be larger than a u32.
     """
-    native = _native_module()
+    native = native or _native_module()
     if native is None:
         return None
     if used is None:
         used = _validate_clauses(formula)
 
-    packed = [(kind == "d", list(lits)) for kind, lits in steps]
+    args = {"nvars": used,
+            "clauses": [list(c) for c in formula.clauses],
+            "left_out": list(formula._tautologies),
+            "steps": [(kind == "d", list(lits)) for kind, lits in steps],
+            "check_rat": check_rat,
+            "apply_deletions": apply_deletions}
+    if lrat is None:
+        del args["left_out"]
     try:
-        raw = native.check_proof(
-            used, [list(c) for c in formula.clauses], packed,
-            check_rat, apply_deletions)
+        raw = (native.check_proof if lrat is None
+               else native.check_proof_lrat)(*args.values())
     except TypeError as e:
         raise TypeError(
             f"the registered native checker {native!r} does not accept "
-            f"the expected arguments (nvars, clauses, steps, check_rat, "
-            f"apply_deletions): {e}") from None
+            f"the expected arguments ({', '.join(args)}): {e}") from None
+    if lrat is not None:
+        if not (isinstance(raw, tuple) and len(raw) == 2 and isinstance(raw[1], str)):
+            raise TypeError(
+                f"the native checker {native!r} returned {type(raw).__name__}, "
+                f"expected a result and an LRAT certificate")
+        raw, certificate = raw
 
     # A foreign module decides whether a proof is accepted. Unpacking its
     # result blindly turns a version skew into "not enough values to unpack"
@@ -1128,4 +1143,6 @@ def _native_check(formula: CNF, steps, check_rat: bool, apply_deletions: bool,
     r.reached_empty = reached_empty
     if failed_step > 0 and failed_step <= len(steps):
         r.failed_clause = tuple(steps[failed_step - 1][1])
+    if lrat is not None:
+        lrat.write(certificate)
     return r

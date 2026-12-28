@@ -161,9 +161,10 @@ wrong, so by then nothing in this package has to be trusted.
 
 - Clauses go by their number in the file, so give the other checker the same file.
   A formula built in Python goes by what `write_dimacs` writes.
-- Only the Python engine writes LRAT, and `engine="auto"` uses it when `lrat` is
-  given. Expect it to take about a third longer than a plain check, and the
-  certificate to be 2 to 4 times the size of the proof.
+- Both engines write the same certificate, byte for byte. A `cdclkit-native` built
+  on an older version of the crate cannot, and `engine="auto"` is Python then.
+- Expect it to take about a third longer than a plain check, and the certificate to
+  be 2 to 4 times the size of the proof.
 - When `ok` is false the certificate stops short of the empty clause, and proves
   nothing.
 
@@ -259,10 +260,10 @@ That is the trade the speed table is buying, in both directions.
 
 ## Tests
 
-318 tests and 93% statement coverage, of which the enforced floor is 80% — the
-percentage is a snapshot, the floor is the gate. Fifty-six of the tests need a
+323 tests and 93% statement coverage, of which the enforced floor is 80% — the
+percentage is a snapshot, the floor is the gate. Fifty-seven of the tests need a
 native checker and two need `python-sat`, and both kinds skip without them, so
-the dependency-free job runs 260 and two separate jobs (below) run the rest,
+the dependency-free job runs 264 and two separate jobs (below) run the rest,
 failing if anything they exist for was skipped. The negative cases carry
 most of the weight: a checker that accepts everything passes any suite that
 only feeds it valid proofs, so there are tests for truncated proofs, bogus

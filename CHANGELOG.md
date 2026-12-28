@@ -19,11 +19,13 @@ crate. The two are released together and are meant to be a matching pair; from
   checker that is itself verified, such as the one in Lean's standard library or
   `cake_lpr`. RAT steps and deletions are covered, and clauses keep their numbers from
   the DIMACS file, tautologies included. `lrat` takes a path or a text stream, and
-  `DRATChecker` a stream. Only the Python checker writes it, so `engine="auto"` means
-  that one here and `engine="native"` raises. Lean's checker accepted all 2,371
-  refutations of the new `campaign/gen_lrat.py`; `cake_lpr` has not been tried. No
-  verdict changes. A check without `lrat` takes about 2% more instructions, because
-  reasons are now recorded.
+  `DRATChecker` a stream. Lean's checker accepted all 2,371 refutations of the new
+  `campaign/gen_lrat.py`; `cake_lpr` has not been tried. No verdict changes. A check
+  without `lrat` takes about 2% more instructions, because reasons are now recorded.
+- The crate writes the same certificate, byte for byte: `Checker::with_lrat` and
+  `Checker::take_lrat`. From Python that takes a native module with a
+  `check_proof_lrat` function. With one that has none, `engine="auto"` is the Python
+  checker when `lrat` is given, and `engine="native"` raises.
 
 ### CI
 

@@ -27,6 +27,9 @@
 //! assert!(c.check_step(false, &[]));    // and then the empty clause is
 //! ```
 //!
+//! [`Checker::with_lrat`] also writes an LRAT certificate, for a verified checker
+//! to check in turn.
+//!
 //! This crate is the engine behind the `dratify` Python package, which ships
 //! an independent pure-Python implementation of the same checker. The two are
 //! differentially tested against each other, on rejections as well as
@@ -50,5 +53,6 @@ pub fn var_of(l: Lit) -> u32 {
 }
 
 mod checker;
+mod lrat;
 
 pub use checker::{CheckResult, Checker};

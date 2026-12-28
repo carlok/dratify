@@ -16,9 +16,11 @@ with dratify. ``tests/lrat_reference.py`` is strict: a hint too many is an error
 ``LRAT.check`` in Lean's standard library (``lrat_referee.lean``) is verified, so
 its yes is a theorem. Both must accept the certificate of every proof dratify
 accepts. When dratify says no, the certificate must hold up to where it ends, and
-refute nothing. Writing one must not change any field of the result.
+refute nothing. Writing one must not change any field of the result. The native
+checker, when it can write certificates, must give the same result and the same text.
 
-A judge that does not run makes the run exit 1, as a category at zero does.
+A judge that does not run makes the run exit 1, as a category at zero does. A native
+checker that is missing or too old is only reported.
 """
 
 from __future__ import annotations
@@ -36,10 +38,16 @@ import tempfile
 import time
 from unittest import mock
 
-from dratify import DRATChecker, check_proof, parse_dimacs, proof
+from dratify import DRATChecker, check_proof, parse_dimacs, proof, register_native
 from dratify.lits import from_dimacs
 from dratify.lrat import Certificate
 from tests import lrat_reference
+
+try:
+    import cdclkit_native
+    NATIVE = hasattr(cdclkit_native, "check_proof_lrat")
+except ImportError:
+    NATIVE = False
 
 HERE = pathlib.Path(__file__).resolve().parent
 RESULTS = HERE / "results" / "lrat.json"
@@ -145,6 +153,10 @@ def grow(rng):
     return cnf, steps
 
 
+def fields(result):
+    return [getattr(result, k) for k in type(result).__slots__]
+
+
 def tally(cnt, cnf, steps, result, lrat):
     formula = parse_dimacs(cnf)
     top = formula.nvars
@@ -216,11 +228,17 @@ def run(seed, instances, lean, certificate=Certificate):
         cnf, steps = grow(rng)
         out = io.StringIO()
         with mock.patch.object(proof, "Certificate", certificate):
-            result = check_proof(parse_dimacs(cnf), steps, lrat=out)
+            result = check_proof(parse_dimacs(cnf), steps, engine="python", lrat=out)
         lrat = out.getvalue()
         plain = check_proof(parse_dimacs(cnf), steps, engine="python")
-        if any(getattr(result, k) != getattr(plain, k) for k in type(plain).__slots__):
+        if fields(result) != fields(plain):
             found["the result changes"].append((i, cnf, lrat))
+        if NATIVE and certificate is Certificate:
+            other = io.StringIO()
+            twin = check_proof(parse_dimacs(cnf), steps, engine="native", lrat=other)
+            cnt["native_certificates"] += 1
+            if (fields(twin), other.getvalue()) != (fields(result), lrat):
+                found["native differs"].append((i, cnf, other.getvalue()))
         tally(cnt, cnf, steps, result, lrat)
         said = strict(cnf, lrat)
         if said != ("refuted" if result.ok else "not refuted"):
@@ -325,6 +343,11 @@ def main(argv=None):
     ap.add_argument("--no-write", action="store_true",
                     help=f"do not write {RESULTS.name}")
     args = ap.parse_args(argv)
+    if NATIVE:
+        register_native(cdclkit_native)
+    else:
+        print("no native checker that writes LRAT: only the Python one is judged",
+              file=sys.stderr)
     if args.self_test:
         return self_test(args.seed, min(args.instances, SELF_TEST_INSTANCES), args.lean)
 

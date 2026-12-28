@@ -72,8 +72,9 @@ file the formula was parsed from. Writing the formula out again can renumber it:
 `parse_dimacs` drops tautologies, and the certificate counts them. It refutes the
 formula only when `ok` is true.
 
-`lrat=` always runs the Python checker, and `engine="native"` with it raises
-`ValueError`.
+A native checker writes the same certificate if it has `check_proof_lrat`. With one
+that does not, `engine="auto"` takes the Python checker for `lrat=`, and
+`engine="native"` raises `ValueError`.
 
 ## Checking is forward, not backward
 

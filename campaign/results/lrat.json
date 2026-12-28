@@ -14,6 +14,7 @@
     "lines_add": 538052,
     "lines_delete": 206888,
     "lines_rat": 46760,
+    "native_certificates": 6000,
     "not_refuted": 3629,
     "rat_candidate_satisfied": 57885,
     "rat_candidate_with_hints": 131307,
@@ -26,7 +27,7 @@
   },
   "mismatches": {},
   "lean": "4.37.1",
-  "runtime_seconds": 41.1,
+  "runtime_seconds": 52.7,
   "not_checked": [
     "cake_lpr and lrat-check: neither is installed here.",
     "Lean before 4.35, whose standard library has another checker.",

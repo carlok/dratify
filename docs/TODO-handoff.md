@@ -56,8 +56,10 @@ description — do not paraphrase.
 
 - **Acceptance:** Matching change in the other file; `tests/test_differential.py`
   passes in CI differential job or via `make native && make test-native`.
-- **Open:** only the Python checker writes LRAT certificates. That changes no
-  verdict, so the two still agree on every field of the result.
+- LRAT certificates are part of that: both checkers write the same text. The test
+  that compares them, in `tests/test_lrat.py`, skips while the `cdclkit-native`
+  that CI builds has no `check_proof_lrat`. Until then `cargo test` pins the Rust
+  side to certificates the Python one wrote.
 
 ## Starter prompt
 

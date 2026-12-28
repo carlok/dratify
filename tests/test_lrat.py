@@ -26,6 +26,11 @@ try:
 except ImportError:            # discover -s tests, and tests/coverage_report.py,
     import lrat_reference as reference      # put tests/ itself on the path
 
+try:
+    import cdclkit_native as native
+except ImportError:
+    native = None
+
 HERE = pathlib.Path(__file__).resolve().parent
 
 #: Every clause over 1 and 2. Nothing is unit, so nothing is decided at once.
@@ -287,25 +292,75 @@ class TestWhereItGoes(unittest.TestCase):
 
 
 class TestEngines(unittest.TestCase):
-    class Native:
-        """Stands in for the Rust checker, which writes no LRAT."""
+    class Old:
+        """Stands in for a native checker that writes no LRAT."""
 
         @staticmethod
         def check_proof(*args):
             raise AssertionError("the native checker was asked")
 
+    class New(Old):
+        """And for one that does."""
+
+        fields = (True, "it said so", 1, 1, 0, 0, 0, 0, -1, True)
+        returns = fields, "a certificate\n"
+
+        @classmethod
+        def check_proof_lrat(cls, *args):
+            cls.asked = args
+            return cls.returns
+
     def setUp(self):
-        register_native(self.Native)
+        register_native(self.Old)
         self.addCleanup(register_native, None)
 
-    def test_auto_takes_the_python_checker(self):
+    def test_auto_takes_the_python_checker_when_native_cannot(self):
         r, lrat = certify(SQUARE, "1 0\n0\n")
         self.assertTrue(r.ok)
         self.assertTrue(reference.check(SQUARE, lrat))
 
-    def test_native_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "LRAT"):
+    def test_native_is_refused_when_it_cannot(self):
+        with self.assertRaisesRegex(ValueError, "does not write LRAT"):
             certify(SQUARE, "1 0\n0\n", engine="native")
+
+    def test_native_without_a_native_checker(self):
+        register_native(None)
+        with self.assertRaisesRegex(RuntimeError, "native"):
+            certify(SQUARE, "1 0\n0\n", engine="native")
+
+    def test_a_native_checker_that_can_is_asked(self):
+        register_native(self.New)
+        for engine in ("auto", "native"):
+            with self.subTest(engine):
+                r, lrat = certify("p cnf 2 2\n2 -2 0\n1 0\n", "d 1 0\n",
+                                  engine=engine, check_rat=False)
+                self.assertEqual((r.reason, lrat), ("it said so", "a certificate\n"))
+                # variables, clauses, places of those left out, steps, options
+                self.assertEqual(self.New.asked,
+                                 (1, [[0]], [1], [(True, [0])], False, True))
+
+    def test_what_a_native_checker_returns_is_checked(self):
+        fields = self.New.fields
+        pair = "expected a result and an LRAT certificate"
+        for returns, why in ((None, pair), (fields, pair), ((fields,), pair),
+                             ((fields, None), pair), ((fields, b"1 0\n"), pair),
+                             ((fields, "", ""), pair), ((fields[:-1], ""), "9 values")):
+            class Wrong(self.New):
+                pass
+            Wrong.returns = returns
+            register_native(Wrong)
+            with self.subTest(returns), \
+                    self.assertRaisesRegex((TypeError, ValueError), why):
+                certify(SQUARE, "1 0\n0\n")
+
+    def test_a_native_checker_with_another_signature(self):
+        class Other(self.New):
+            @staticmethod
+            def check_proof_lrat(clauses):
+                raise AssertionError("not reached")
+        register_native(Other)
+        with self.assertRaisesRegex(TypeError, "clauses, left_out, steps"):
+            certify(SQUARE, "1 0\n0\n")
 
     def test_an_unknown_engine_is_still_unknown(self):
         with self.assertRaisesRegex(ValueError, "unknown checker engine"):
@@ -420,6 +475,27 @@ class TestRandomProofs(unittest.TestCase):
                         for a, b in zip(*(lambda h: (h, h[1:]))(
                             ln.split(" 0 ", 1)[-1].split())))
         self.assertGreater(min(seen.values()), 50, seen)
+
+    @unittest.skipIf(native is None,
+                     "no native checker installed; CI installs cdclkit-native")
+    @unittest.skipIf(native and not hasattr(native, "check_proof_lrat"),
+                     "the native checker installed does not write LRAT")
+    def test_both_engines_write_the_same_certificate(self):
+        """Not only the verdict: the same clauses for the same reasons."""
+        register_native(native)
+        self.addCleanup(register_native, None)
+        for seed in range(400):
+            cnf, steps = self.instance(random.Random(seed))
+            for check_rat, deletions in ((True, True), (True, False), (False, True)):
+                options = {"check_rat": check_rat, "apply_deletions": deletions}
+                with self.subTest(seed=seed, **options):
+                    said = []
+                    for engine in ("python", "native"):
+                        out = io.StringIO()
+                        r = check_proof(parse_dimacs(cnf), steps, engine=engine,
+                                        lrat=out, **options)
+                        said.append((fields(r), out.getvalue()))
+                    self.assertEqual(*said)
 
 
 if __name__ == "__main__":
