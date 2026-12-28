@@ -159,6 +159,8 @@ and later, and [`cake_lpr`](https://github.com/tanyongkiam/cake_lpr), which take
 unsatisfiable. They read `problem.cnf` themselves and refuse a certificate that is
 wrong, so by then nothing in this package has to be trusted.
 
+- The certificate is text. `cake_lsr`, the faster checker in the same repository as
+  `cake_lpr`, reads only binary LRAT.
 - Clauses go by their number in the file, so give the other checker the same file.
   A formula built in Python goes by what `write_dimacs` writes.
 - Both engines write the same certificate, byte for byte. A `cdclkit-native` built
