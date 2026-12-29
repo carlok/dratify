@@ -1,0 +1,39 @@
+{
+  "corner": "lrat",
+  "seeds": [
+    20261228
+  ],
+  "instances": 6000,
+  "steps": 926129,
+  "per_category_counts": {
+    "deletions_ignored": 190445,
+    "failed_step": 3391,
+    "formula_with_repeated_literals": 3345,
+    "formula_with_tautologies": 2426,
+    "lean_rejected": 3636,
+    "lean_unsat": 2364,
+    "lines_add": 543094,
+    "lines_delete": 210513,
+    "lines_rat": 48040,
+    "native_certificates": 6000,
+    "not_refuted": 3636,
+    "rat_candidate_satisfied": 59305,
+    "rat_candidate_with_hints": 135189,
+    "rat_without_candidates": 10562,
+    "refuted": 2364,
+    "refuted_by_propagation_alone": 811,
+    "refuted_with_rat": 894,
+    "steps": 926129,
+    "variable_not_in_the_formula": 3700
+  },
+  "mismatches": {},
+  "lean": "4.37.1",
+  "runtime_seconds": 55.1,
+  "not_checked": [
+    "cake_lpr and lrat-check: neither is installed here.",
+    "Lean before 4.35, whose standard library has another checker.",
+    "proofs from real solvers: every proof here is generated, over at most 13 variables.",
+    "formulas built in Python and written with write_dimacs. The tests cover those.",
+    "whether dratify's verdict is right, which the other corners ask. A yes from Lean settles it for the refutations here."
+  ]
+}

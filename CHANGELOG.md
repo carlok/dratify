@@ -12,6 +12,21 @@ crate. The two are released together and are meant to be a matching pair; from
 
 ## [Unreleased]
 
+### Added
+
+- **LRAT output.** `check_proof(formula, proof, lrat="proof.lrat")` writes a
+  certificate while it checks: every step with the clauses that prove it, for a
+  checker that is itself verified, such as the one in Lean's standard library or
+  `cake_lpr`. RAT steps and deletions are covered, and clauses keep their numbers from
+  the DIMACS file, tautologies included. `lrat` takes a path or a text stream, and
+  `DRATChecker` a stream. Lean's checker accepted all 2,364 refutations of the new
+  `campaign/gen_lrat.py`; `cake_lpr` has not been tried. No verdict changes. A check
+  without `lrat` takes about 2% more instructions, because reasons are now recorded.
+- The crate writes the same certificate, byte for byte: `Checker::with_lrat` and
+  `Checker::take_lrat`. From Python that takes a native module with a
+  `check_proof_lrat` function. With one that has none, `engine="auto"` is the Python
+  checker when `lrat` is given, and `engine="native"` raises.
+
 ### CI
 
 - The `differential` job runs the whole suite with the Rust checker, not two

@@ -72,12 +72,14 @@ clause: the end of the proof.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
-from typing import Iterable, Sequence
+from typing import Iterable, Sequence, TextIO
 
 from .cnf import CNF, HEADER_VARS_FLOOR, _LINE_SPACE, _int, _lines, _refuse_stray_cr, _tokens
 from .lits import F, T, U, from_dimacs, to_dimacs
+from .lrat import Certificate
 
 __all__ = [
     "ProofWriter",
@@ -292,20 +294,27 @@ class _Prop:
     because everything else in this project is checked against it.
     """
 
-    __slots__ = ("nvars", "val", "trail", "watches", "units", "clauses")
+    __slots__ = ("nvars", "val", "trail", "watches", "units", "clauses",
+                 "reason", "conflict")
 
     def __init__(self, nvars: int) -> None:
         self.nvars = nvars
         self.val = bytearray(2 * nvars)
         self.trail: list[int] = []
         self.watches: list[list] = [[] for _ in range(2 * nvars)]
-        self.units: list[int] = []
+        self.units: list[int] = []       # handles of the clauses of one literal
         self.clauses: list[list[int] | None] = []
+        # Written here and read only by `lrat.Certificate`: no verdict uses them.
+        #: per variable, the handle of the clause that set it, -1 if assumed
+        self.reason: list[int] = [-1] * nvars
+        #: handle of the clause the last conflict falsified, -1 if there is none
+        self.conflict = -1
 
     def grow(self, nvars: int) -> None:
         while self.nvars < nvars:
             self.nvars += 1
             self.val.extend((U, U))
+            self.reason.append(-1)
             self.watches.append([])
             self.watches.append([])
 
@@ -319,8 +328,18 @@ class _Prop:
             self.watches[lits[0] ^ 1].append(h)
             self.watches[lits[1] ^ 1].append(h)
         elif len(lits) == 1:
-            self.units.append(lits[0])
+            self.units.append(h)
         return h
+
+    def clause(self, h: int) -> list[int]:
+        """The clause of a handle that is in use, as a reason is.
+
+        `DRATChecker` ignores a deletion that would take a reason from the root,
+        and above the root nothing is deleted.
+        """
+        lits = self.clauses[h]
+        assert lits is not None
+        return lits
 
     def detach(self, h: int) -> None:
         lits = self.clauses[h]
@@ -337,7 +356,7 @@ class _Prop:
 
     # -- assignment ---------------------------------------------------------
 
-    def assign(self, lit: int) -> bool:
+    def assign(self, lit: int, reason: int = -1) -> bool:
         """Set ``lit`` true.  Returns False if that contradicts the trail."""
         v = self.val[lit]
         if v == T:
@@ -346,6 +365,7 @@ class _Prop:
             return False
         self.val[lit] = T
         self.val[lit ^ 1] = F
+        self.reason[lit >> 1] = reason
         self.trail.append(lit)
         return True
 
@@ -404,12 +424,13 @@ class _Prop:
                 j += 1
                 if val[first] == F:
                     conflict = True
+                    self.conflict = h
                     while i < n:
                         ws[j] = ws[i]
                         i += 1
                         j += 1
                     break
-                self.assign(first)
+                self.assign(first, h)
             del ws[j:]
             if conflict:
                 return True
@@ -493,10 +514,16 @@ class DRATChecker:
     there preserved satisfiability, so a satisfiable input cannot reach it.  An
     input propagation refutes on its own gets ``ok=True`` and
     ``reached_empty=True`` without the proof being read at all.
+
+    ``lrat`` is a text stream for an LRAT certificate of the accepted steps; see
+    `dratify.lrat`.  It has no part in any verdict.  When it raises, so does the
+    step, and the checker refuses to go on: it may lack the clause by then, and
+    the certificate lacks the line.
     """
 
     def __init__(self, formula: CNF, check_rat: bool = True,
-                 apply_deletions: bool = True, *, _used: int | None = None):
+                 apply_deletions: bool = True, *, lrat: TextIO | None = None,
+                 _used: int | None = None):
         self.formula = formula
         self.check_rat = check_rat
         self.apply_deletions = apply_deletions
@@ -514,14 +541,22 @@ class DRATChecker:
         self._mentioned = 0     # literal occurrences seen by `check_step`
         self._root_conflict = False
         for c in formula.clauses:
+            # A clause is a set. `CNF.add` drops repeats, but `clauses` can be
+            # written directly, and `(x x)` read as two literals is never unit.
+            h = self._insert(list(dict.fromkeys(c)))
             if not c:
                 # the input already contains the empty clause: nothing to prove
                 self._root_conflict = True
-            # A clause is a set. `CNF.add` drops repeats, but `clauses` can be
-            # written directly, and `(x x)` read as two literals is never unit.
-            self._insert(list(dict.fromkeys(c)))
+                self.prop.conflict = h
         self._root_conflict = self._root_conflict or self._propagate_root()
         self._input_refuted = self._root_conflict
+        # What `_is_rup` and `_is_rat` found, for the certificate and nothing else.
+        self._hints: list[int] = []
+        self._candidates: list[tuple[int, list[int]]] = []
+        self._lrat = None if lrat is None else Certificate(
+            lrat, self.prop, formula)
+        if self._lrat is not None:
+            self._lrat.root(self._root_conflict)
 
     # -- clause bookkeeping -------------------------------------------------
 
@@ -551,6 +586,8 @@ class DRATChecker:
         h = handles.pop()
         stored = self.prop.clauses[h]
         self.prop.detach(h)
+        if self._lrat is not None:
+            self._lrat.deleted(h)
         if stored is not None:
             for l in stored:
                 try:
@@ -563,10 +600,12 @@ class DRATChecker:
 
     def _propagate_root(self) -> bool:
         """Propagate all unit clauses into the persistent trail."""
-        for u in self.prop.units:
-            if not self.prop.assign(u):
+        prop = self.prop
+        for h in prop.units:
+            if not prop.assign(prop.clause(h)[0], h):
+                prop.conflict = h
                 return True
-        return self.prop.propagate(0)
+        return prop.propagate(0)
 
     def _is_rup(self, lits: Sequence[int]) -> bool:
         """True when negating ``lits`` and propagating yields a conflict."""
@@ -580,12 +619,15 @@ class DRATChecker:
                 # the clause is already satisfied at root: its negation is
                 # immediately inconsistent, so RUP holds trivially
                 conflict = True
+                prop.conflict = -1
                 break
             if not prop.assign(l ^ 1):
                 conflict = True
                 break
         if not conflict:
             conflict = prop.propagate(mark)
+        if conflict and self._lrat is not None:
+            self._hints = self._lrat.hints(lits, mark)
         prop.backtrack(mark)
         return conflict
 
@@ -611,6 +653,7 @@ class DRATChecker:
 
     def _is_rat(self, lits: Sequence[int]) -> bool:
         """RAT on the first literal, the pivot convention DRAT mandates."""
+        self._candidates = []
         if not lits:
             return False
         pivot = lits[0]
@@ -633,10 +676,12 @@ class DRATChecker:
                 if l not in clause_set:
                     resolvent.append(l)
             if tautology:
+                self._candidates.append((h, []))
                 continue
             self.result.resolvents_checked += 1
             if not self._is_rup(resolvent):
                 return False
+            self._candidates.append((h, self._hints))
         return True
 
     # -- driver -------------------------------------------------------------
@@ -647,6 +692,8 @@ class DRATChecker:
         Python reads a negative index from the end of an array, so an unchecked
         literal is not an error here, it is a wrong answer.
         """
+        if self._lrat is not None:
+            self._lrat.whole()
         self._validate_next(self.result.steps + 1, kind, lits)
         return self._step(kind, lits)
 
@@ -687,10 +734,15 @@ class DRATChecker:
                     r.ignored_deletions += 1
             return True
         # addition
+        lrat = None if self._root_conflict else self._lrat
         if self._is_rup(lits):
             r.rup_steps += 1
+            if lrat is not None:
+                lrat.lemma(lits, self._hints)
         elif self.check_rat and self._is_rat(lits):
             r.rat_steps += 1
+            if lrat is not None:
+                lrat.lemma(lits, (), self._candidates)
         else:
             r.failed_step = r.steps
             r.failed_clause = tuple(written)
@@ -703,8 +755,12 @@ class DRATChecker:
             return False
         if not lits:
             r.reached_empty = True
+            if self._lrat is not None:
+                self._lrat.seal()
             return True
         self._add_lemma(lits)
+        if lrat is not None:
+            lrat.root(self._root_conflict)
         return True
 
     def _add_lemma(self, lits: Sequence[int]) -> None:
@@ -730,19 +786,21 @@ class DRATChecker:
             return
         free = [l for l in lits if val[l] != F]
         stored = free + [l for l in lits if val[l] == F]
-        self._insert(stored)
+        h = self._insert(stored)
         if len(free) >= 2:
             return
         if not free:
             # falsified at the root: the clause set is now refuted outright
             self._root_conflict = True
-        elif self.prop.assign(free[0]):
+        elif self.prop.assign(free[0], h):
             if self.prop.propagate(len(self.prop.trail) - 1):
                 self._root_conflict = True
         else:
             self._root_conflict = True
 
     def check(self, steps: Iterable[tuple[str, Sequence[int]]]) -> CheckResult:
+        if self._lrat is not None:
+            self._lrat.whole()
         shaped = map(_validate_shape, steps)
         if self._input_refuted:
             # The proof goes unread, but what `check_proof` would refuse is still
@@ -765,6 +823,8 @@ class DRATChecker:
             r.ok = True
             r.reached_empty = True
             r.reason = "input formula is refuted by unit propagation alone"
+            if self._lrat is not None:
+                self._lrat.seal()
             return r
         if r.failed_step != -1:
             r.ok = False
@@ -896,10 +956,19 @@ def check_proof(
     check_rat: bool = True,
     apply_deletions: bool = True,
     engine: str = "auto",
+    lrat: "str | os.PathLike[str] | TextIO | None" = None,
 ) -> CheckResult:
     """Check ``proof`` against ``formula``.
 
     ``proof`` may be a :class:`MemoryProof`, a list of steps, or proof text.
+
+    ``lrat`` is a path or a text stream for an LRAT certificate, which a verified
+    checker such as ``cake_lpr`` can check in turn. It refutes the formula when
+    the result is ``ok``, and stops short of the empty clause otherwise. Clauses go
+    by number, so check it against the text the formula was parsed from, or
+    against `write_dimacs` output for a formula built in Python or changed since.
+    Both checkers write the same one. A native module can be too old to, and then
+    ``"auto"`` means the Python checker here.
 
     ``engine`` selects the implementation: ``"native"`` (Rust), ``"python"``,
     or ``"auto"`` -- native when the module is built, Python otherwise.
@@ -923,18 +992,28 @@ def check_proof(
 
     if engine not in ("auto", "native", "python"):
         raise ValueError(f"unknown checker engine {engine!r}")
-    if engine in ("auto", "native"):
-        native = _native_check(formula, steps, check_rat, apply_deletions, used)
-        if native is not None:
-            return native
+    native = None if engine == "python" else _native_module()
+    if engine == "native" and native is None:
+        from . import _nativeinfo as _n
+
+        raise RuntimeError(_n.BUILD_HINT)
+    if lrat is not None and not hasattr(native, "check_proof_lrat"):
         if engine == "native":
-            from . import _nativeinfo as _n
+            raise ValueError(f"the native checker {native!r} does not write LRAT; "
+                             f"use engine='auto' or 'python'")
+        native = None
 
-            raise RuntimeError(_n.BUILD_HINT)
-
-    checker = DRATChecker(formula, check_rat=check_rat,
-                          apply_deletions=apply_deletions, _used=used)
-    return checker._replay(steps, checker._step)
+    sink = (open(lrat, "w", encoding="ascii", newline="\n")
+            if isinstance(lrat, (str, os.PathLike))
+            else contextlib.nullcontext(lrat))
+    with sink as out:
+        if native is not None:
+            return _native_check(formula, steps, check_rat, apply_deletions,
+                                 used, out, native)
+        checker = DRATChecker(formula, check_rat=check_rat,
+                              apply_deletions=apply_deletions, lrat=out,
+                              _used=used)
+        return checker._replay(steps, checker._step)
 
 
 #: A native checker registered by another package, or None.
@@ -945,7 +1024,10 @@ def check_proof(
 #: checker, which is roughly 15x slower (see bench/repro.py).
 #:
 #: The registered module must expose `check_proof` with the same signature as
-#: the built-in native path below.
+#: the built-in native path below. If it has `check_proof_lrat` too, which also
+#: takes the places of the clauses the parser left out and of those it took a
+#: repeated literal from, and returns the result with an LRAT certificate, it is
+#: used for `check_proof(..., lrat=)`.
 _registered_native = None
 
 
@@ -995,29 +1077,39 @@ _NATIVE_FIELDS = ("ok", "reason", "steps", "rup_steps", "rat_steps",
 
 
 def _native_check(formula: CNF, steps, check_rat: bool, apply_deletions: bool,
-                  used: int | None = None):
+                  used: int | None = None, lrat: TextIO | None = None,
+                  native=None):
     """Run the native checker, or return None when it is unavailable.
 
     It is given the variables the clauses use and not `formula.nvars`, as the
     Python checker sizes itself: it grows for a step's literals, and a count on a
     `CNF` is free to be larger than a u32.
     """
-    native = _native_module()
+    native = native or _native_module()
     if native is None:
         return None
     if used is None:
         used = _validate_clauses(formula)
 
-    packed = [(kind == "d", list(lits)) for kind, lits in steps]
+    args = {"nvars": used, "clauses": [list(c) for c in formula.clauses]}
+    if lrat is not None:
+        args["left_out"], args["repeats"] = map(list, formula._places())
+    args |= {"steps": [(kind == "d", list(lits)) for kind, lits in steps],
+             "check_rat": check_rat,
+             "apply_deletions": apply_deletions}
     try:
-        raw = native.check_proof(
-            used, [list(c) for c in formula.clauses], packed,
-            check_rat, apply_deletions)
+        raw = (native.check_proof if lrat is None
+               else native.check_proof_lrat)(*args.values())
     except TypeError as e:
         raise TypeError(
             f"the registered native checker {native!r} does not accept "
-            f"the expected arguments (nvars, clauses, steps, check_rat, "
-            f"apply_deletions): {e}") from None
+            f"the expected arguments ({', '.join(args)}): {e}") from None
+    if lrat is not None:
+        if not (isinstance(raw, tuple) and len(raw) == 2 and isinstance(raw[1], str)):
+            raise TypeError(
+                f"the native checker {native!r} returned {type(raw).__name__}, "
+                f"expected a result and an LRAT certificate")
+        raw, certificate = raw
 
     # A foreign module decides whether a proof is accepted. Unpacking its
     # result blindly turns a version skew into "not enough values to unpack"
@@ -1056,4 +1148,6 @@ def _native_check(formula: CNF, steps, check_rat: bool, apply_deletions: bool,
     r.reached_empty = reached_empty
     if failed_step > 0 and failed_step <= len(steps):
         r.failed_clause = tuple(steps[failed_step - 1][1])
+    if lrat is not None:
+        lrat.write(certificate)
     return r

@@ -137,6 +137,50 @@ print(result.ok)          # True -- before 1.9.dev16, often False without the fl
 
 On Windows the flush is `ctypes.cdll.ucrtbase._flushall()`.
 
+## Hand the result to a verified checker
+
+This checker is tested against others. It is not proved correct, and some are.
+What they read is LRAT, a proof with the reason for every step written down, so
+that checking it takes no search. With `lrat=`, the check writes one:
+
+```python
+from pathlib import Path
+from dratify import parse_dimacs_file, check_proof
+
+formula = parse_dimacs_file("problem.cnf")
+result = check_proof(formula, Path("proof.drat").read_text(), lrat="proof.lrat")
+
+print(result.ok)              # True  -- and proof.lrat says why, step by step
+```
+
+Two checkers that read it are `LRAT.check` in the standard library of Lean 4.35
+and later, and [`cake_lpr`](https://github.com/tanyongkiam/cake_lpr), which takes
+`problem.cnf proof.lrat`. Each comes with a proof that what it accepts is
+unsatisfiable, and refuses a certificate that is wrong, so by then nothing in this
+package has to be trusted. `LRAT.check` takes a formula and not a file, so something
+has to read `problem.cnf` for it. `campaign/lrat_referee.lean` is a short program
+that does.
+
+- The certificate is text. `cake_lsr`, the faster checker in the same repository as
+  `cake_lpr`, reads only binary LRAT.
+- Clauses go by their number in the file, so give the other checker the same file.
+  A formula built in Python, or changed after it was read, goes by what
+  `write_dimacs` writes.
+- By its source, `cake_lpr` wants one clause on each line and a header that is right.
+  For a file that is not like that, write a new one with `write_dimacs`, and read that
+  one for the check.
+- Both engines write the same certificate, byte for byte. A `cdclkit-native` built
+  on an older version of the crate cannot, and `engine="auto"` is Python then.
+- Expect it to take about a third longer than a plain check. For 32 proofs from
+  CaDiCaL and kissat the certificate was 1.5 to 4.3 times the size of the proof. A
+  short proof can have a much longer one, as every literal that propagation finds in
+  the formula gets a line.
+- When `ok` is false the certificate stops short of the empty clause, and proves
+  nothing.
+
+Lean's is the one tried here: `campaign/gen_lrat.py` had it judge 6,000
+certificates.
+
 ## Two engines, and that is the point
 
 Proof checking is the one domain where two independent implementations agreeing
@@ -226,10 +270,10 @@ That is the trade the speed table is buying, in both directions.
 
 ## Tests
 
-277 tests and 92% statement coverage, of which the enforced floor is 80% — the
-percentage is a snapshot, the floor is the gate. Fifty-six of the tests need a
+333 tests and 94% statement coverage, of which the enforced floor is 80% — the
+percentage is a snapshot, the floor is the gate. Fifty-seven of the tests need a
 native checker and two need `python-sat`, and both kinds skip without them, so
-the dependency-free job runs 219 and two separate jobs (below) run the rest,
+the dependency-free job runs 274 and two separate jobs (below) run the rest,
 failing if anything they exist for was skipped. The negative cases carry
 most of the weight: a checker that accepts everything passes any suite that
 only feeds it valid proofs, so there are tests for truncated proofs, bogus
@@ -290,7 +334,8 @@ was aimed; it runs in the suite and in the weekly fuzzer.
 - Not formally verified. It is carefully written, differentially tested against
   a second implementation, and cross-validated against `drat-trim` — which is
   not the same thing as a machine-checked proof of the checker itself. If you
-  need that, `cake_lpr` is CakeML-verified and consumes LRAT.
+  need that, write an LRAT certificate and give it to a checker that has one: see
+  [above](#hand-the-result-to-a-verified-checker).
 
 ## Related
 

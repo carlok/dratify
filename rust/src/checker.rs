@@ -49,11 +49,15 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use crate::lrat::Certificate;
 use crate::{neg, var_of, Lit};
 
 const U: u8 = 0;
 const T: u8 = 1;
 const F: u8 = 2;
+
+/// No clause, where a handle is expected.
+pub(crate) const NONE: u32 = u32::MAX;
 
 #[derive(Default, Clone, Debug)]
 pub struct CheckResult {
@@ -76,13 +80,19 @@ pub struct CheckResult {
 /// Deliberately plain: no heuristics, no learning, no deletion during
 /// propagation. Correctness here is worth more than speed, because it is what
 /// everything else is checked against.
-struct Prop {
+pub(crate) struct Prop {
     nvars: u32,
-    val: Vec<u8>,
-    trail: Vec<Lit>,
+    pub(crate) val: Vec<u8>,
+    pub(crate) trail: Vec<Lit>,
     watches: Vec<Vec<u32>>,
-    units: Vec<Lit>,
+    /// Handles of the clauses of one literal.
+    units: Vec<u32>,
     clauses: Vec<Option<Vec<Lit>>>,
+    // Written here and read only by `Certificate`: no verdict uses them.
+    /// Per variable, the clause that set it, or `NONE` if it was assumed.
+    pub(crate) reason: Vec<u32>,
+    /// The clause the last conflict falsified, or `NONE`.
+    pub(crate) conflict: u32,
 }
 
 impl Prop {
@@ -94,6 +104,8 @@ impl Prop {
             watches: vec![Vec::new(); 2 * nvars as usize],
             units: Vec::new(),
             clauses: Vec::new(),
+            reason: vec![NONE; nvars as usize],
+            conflict: NONE,
         }
     }
 
@@ -102,6 +114,7 @@ impl Prop {
             self.nvars += 1;
             self.val.push(U);
             self.val.push(U);
+            self.reason.push(NONE);
             self.watches.push(Vec::new());
             self.watches.push(Vec::new());
         }
@@ -113,10 +126,17 @@ impl Prop {
             self.watches[neg(lits[0]) as usize].push(h);
             self.watches[neg(lits[1]) as usize].push(h);
         } else if lits.len() == 1 {
-            self.units.push(lits[0]);
+            self.units.push(h);
         }
         self.clauses.push(Some(lits));
         h
+    }
+
+    /// The clause of a handle that is in use, as a reason is. `Checker` ignores a
+    /// deletion that would take a reason from the root, and above the root nothing
+    /// is deleted.
+    pub(crate) fn clause(&self, h: u32) -> &[Lit] {
+        self.clauses[h as usize].as_deref().expect("a clause in use was deleted")
     }
 
     fn detach(&mut self, h: u32) {
@@ -128,20 +148,24 @@ impl Prop {
             for a in [lits[0], lits[1]] {
                 let ws = &mut self.watches[neg(a) as usize];
                 if let Some(i) = ws.iter().position(|&x| x == h) {
-                    ws.swap_remove(i);
+                    // `remove`, not `swap_remove`: the order decides which
+                    // conflict is found first, and so what a certificate says.
+                    // Python keeps it, and both write the same one.
+                    ws.remove(i);
                 }
             }
         }
     }
 
     /// Set `lit` true.  False means that contradicts the trail.
-    fn assign(&mut self, lit: Lit) -> bool {
+    fn assign(&mut self, lit: Lit, reason: u32) -> bool {
         match self.val[lit as usize] {
             T => true,
             F => false,
             _ => {
                 self.val[lit as usize] = T;
                 self.val[neg(lit) as usize] = F;
+                self.reason[var_of(lit) as usize] = reason;
                 self.trail.push(lit);
                 true
             }
@@ -208,6 +232,7 @@ impl Prop {
                 j += 1;
                 if self.val[first as usize] == F {
                     conflict = true;
+                    self.conflict = h;
                     while i < n {
                         ws[j] = ws[i];
                         i += 1;
@@ -215,7 +240,7 @@ impl Prop {
                     }
                     break;
                 }
-                self.assign(first);
+                self.assign(first, h);
             }
             ws.truncate(j);
             self.watches[p as usize] = ws;
@@ -254,9 +279,13 @@ pub struct Checker {
     check_rat: bool,
     apply_deletions: bool,
     result: CheckResult,
+    lrat: Option<Certificate>,
+    // What `is_rup` and `is_rat` found, for the certificate and nothing else.
+    hints: Vec<u64>,
+    candidates: Vec<(u32, Vec<u64>)>,
 }
 
-fn key(lits: &[Lit]) -> Vec<Lit> {
+pub(crate) fn key(lits: &[Lit]) -> Vec<Lit> {
     let mut k: Vec<Lit> = lits.to_vec();
     k.sort_unstable();
     k.dedup();
@@ -265,7 +294,7 @@ fn key(lits: &[Lit]) -> Vec<Lit> {
 
 /// `lits` without repeated literals, first occurrences kept in order.
 /// Borrows when there is nothing to remove, which is almost every step.
-fn distinct(lits: &[Lit]) -> Cow<'_, [Lit]> {
+pub(crate) fn distinct(lits: &[Lit]) -> Cow<'_, [Lit]> {
     let repeats = if lits.len() <= 16 {
         (1..lits.len()).any(|i| lits[..i].contains(&lits[i]))
     } else {
@@ -295,18 +324,61 @@ impl Checker {
             check_rat,
             apply_deletions,
             result: CheckResult { failed_step: -1, ..Default::default() },
+            lrat: None,
+            hints: Vec::new(),
+            candidates: Vec::new(),
         };
         for cl in clauses {
+            // a clause is a set: `(x x)` read as two literals is never unit
+            let h = c.insert(distinct(cl).into_owned());
             if cl.is_empty() {
                 // the input already contains the empty clause
                 c.root_conflict = true;
+                c.prop.conflict = h;
             }
-            // a clause is a set: `(x x)` read as two literals is never unit
-            c.insert(distinct(cl).into_owned());
         }
         c.root_conflict = c.root_conflict || c.propagate_root();
         c.input_refuted = c.root_conflict;
         c
+    }
+
+    /// Like [`Checker::new`], and writes an LRAT certificate of what it accepts,
+    /// which a verified checker can check in turn. [`Checker::take_lrat`] has it.
+    ///
+    /// LRAT names a clause by its place in the DIMACS file, counting from 1. If
+    /// `clauses` leaves out some of the file's, as a parser that drops tautologies
+    /// does, `left_out` has their places. If it has some without a literal that the
+    /// file repeats, `repeats` has theirs. Neither can make a certificate unsound.
+    ///
+    /// ```
+    /// use dratify::Checker;
+    /// // (a ∨ b) (a ∨ ¬b) (¬a ∨ b) (¬a ∨ ¬b)
+    /// let formula = vec![vec![0, 2], vec![0, 3], vec![1, 2], vec![1, 3]];
+    /// let mut c = Checker::with_lrat(2, &formula, true, true, &[], &[]);
+    /// assert!(c.check(&[(false, vec![0]), (false, vec![])]).ok);
+    /// assert_eq!(c.take_lrat(), "5 1 0 1 2 0\n6 0 5 3 4 0\n");
+    /// ```
+    pub fn with_lrat(
+        nvars: u32,
+        clauses: &[Vec<Lit>],
+        check_rat: bool,
+        apply_deletions: bool,
+        left_out: &[u64],
+        repeats: &[u64],
+    ) -> Self {
+        let mut c = Self::new(nvars, clauses, check_rat, apply_deletions);
+        let mut lrat = Certificate::new(clauses, left_out, repeats);
+        lrat.root(&c.prop, c.root_conflict);
+        c.lrat = Some(lrat);
+        c
+    }
+
+    /// The certificate written since the last call, so a long one can be moved out
+    /// between steps. It refutes the formula once the empty clause was accepted, by
+    /// [`Checker::check`] or [`Checker::check_step`]. Empty without
+    /// [`Checker::with_lrat`].
+    pub fn take_lrat(&mut self) -> String {
+        self.lrat.as_mut().map(Certificate::take).unwrap_or_default()
     }
 
     fn grow(&mut self, lits: &[Lit]) {
@@ -341,6 +413,9 @@ impl Checker {
         };
         let stored = self.prop.clauses[h as usize].clone();
         self.prop.detach(h);
+        if let Some(lrat) = &mut self.lrat {
+            lrat.deleted(h);
+        }
         if let Some(st) = stored {
             for l in st {
                 let o = &mut self.occ[l as usize];
@@ -360,8 +435,10 @@ impl Checker {
 
     fn propagate_root(&mut self) -> bool {
         let units = self.prop.units.clone();
-        for u in units {
-            if !self.prop.assign(u) {
+        for h in units {
+            let u = self.prop.clause(h)[0];
+            if !self.prop.assign(u, h) {
+                self.prop.conflict = h;
                 return true;
             }
         }
@@ -380,15 +457,21 @@ impl Checker {
                 // already satisfied at root: negating it is immediately
                 // inconsistent, so RUP holds trivially
                 conflict = true;
+                self.prop.conflict = NONE;
                 break;
             }
-            if !self.prop.assign(neg(l)) {
+            if !self.prop.assign(neg(l), NONE) {
                 conflict = true;
                 break;
             }
         }
         if !conflict {
             conflict = self.prop.propagate(mark);
+        }
+        if conflict {
+            if let Some(lrat) = &mut self.lrat {
+                self.hints = lrat.hints(&self.prop, lits, mark);
+            }
         }
         self.prop.backtrack(mark);
         conflict
@@ -420,6 +503,7 @@ impl Checker {
 
     /// RAT on the first literal, the pivot convention DRAT mandates.
     fn is_rat(&mut self, lits: &[Lit]) -> bool {
+        self.candidates.clear();
         if lits.is_empty() {
             return false;
         }
@@ -449,11 +533,17 @@ impl Checker {
                 }
             }
             if tautology {
+                if self.lrat.is_some() {
+                    self.candidates.push((h, Vec::new()));
+                }
                 continue;
             }
             self.result.resolvents_checked += 1;
             if !self.is_rup(&resolvent) {
                 return false;
+            }
+            if self.lrat.is_some() {
+                self.candidates.push((h, std::mem::take(&mut self.hints)));
             }
         }
         true
@@ -494,10 +584,18 @@ impl Checker {
             return true;
         }
 
+        // After the conflict the certificate takes the empty clause and no other.
+        let open = !self.root_conflict;
         if self.is_rup(lits) {
             self.result.rup_steps += 1;
+            if let (true, Some(lrat)) = (open, &mut self.lrat) {
+                lrat.lemma(lits, &self.hints, &[]);
+            }
         } else if self.check_rat && self.is_rat(lits) {
             self.result.rat_steps += 1;
+            if let Some(lrat) = &mut self.lrat {
+                lrat.lemma(lits, &[], &self.candidates);
+            }
         } else {
             self.result.failed_step = self.result.steps as i64;
             self.result.failed_clause = written.to_vec();
@@ -513,9 +611,15 @@ impl Checker {
 
         if lits.is_empty() {
             self.result.reached_empty = true;
+            if let Some(lrat) = &mut self.lrat {
+                lrat.seal();
+            }
             return true;
         }
         self.add_lemma(lits);
+        if let (true, Some(lrat)) = (open, &mut self.lrat) {
+            lrat.root(&self.prop, self.root_conflict);
+        }
         true
     }
 
@@ -546,14 +650,14 @@ impl Checker {
         let free = stored.len();
         let first_free = stored.first().copied();
         stored.extend(lits.iter().copied().filter(|&l| self.prop.val[l as usize] == F));
-        self.insert(stored);
+        let h = self.insert(stored);
         if free >= 2 {
             return;
         }
         match first_free {
             None => self.root_conflict = true, // falsified at the root
             Some(l) => {
-                if !self.prop.assign(l) {
+                if !self.prop.assign(l, h) {
                     self.root_conflict = true;
                 } else {
                     let from = self.prop.trail.len() - 1;
@@ -577,6 +681,9 @@ impl Checker {
             self.result.reached_empty = true;
             self.result.reason =
                 "input formula is refuted by unit propagation alone".to_string();
+            if let Some(lrat) = &mut self.lrat {
+                lrat.seal();
+            }
             return self.result.clone();
         }
         if self.result.failed_step != -1 {

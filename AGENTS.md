@@ -25,7 +25,7 @@ through. A proof whose steps conflict at the root still has to write its `0`.
 
 ## `proof` accepts several shapes
 
-`check_proof(formula, proof, check_rat=True, apply_deletions=True, engine="auto")`
+`check_proof(formula, proof, check_rat=True, apply_deletions=True, engine="auto", lrat=None)`
 takes a `MemoryProof`, a list of steps, or **proof text** — so handing it the
 contents of a `.drat` file works directly.
 
@@ -63,6 +63,19 @@ comes **first**. Steps are `(is_deletion, literals)`.
 The crate has no DIMACS or DRAT parser; it takes data structures. There is a
 worked example that reads both file formats in
 [cdclkit's tutorial](https://github.com/carlok/cdclkit/blob/main/docs/tutorial/code/rust-demo/src/bin/check_files.rs).
+
+## An LRAT certificate goes with one file
+
+`check_proof(formula, proof, lrat="proof.lrat")` writes a certificate for a verified
+checker. It names clauses by their place in the DIMACS file, so check it against the
+file the formula was parsed from. Writing the formula out again can renumber it:
+`parse_dimacs` drops tautologies, and the certificate counts them. After a change to
+the formula's clauses it goes with what `save` writes, and no longer with the file
+that was read. It refutes the formula only when `ok` is true.
+
+A native checker writes the same certificate if it has `check_proof_lrat`. With one
+that does not, `engine="auto"` takes the Python checker for `lrat=`, and
+`engine="native"` raises `ValueError`.
 
 ## Checking is forward, not backward
 
