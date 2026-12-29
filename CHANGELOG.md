@@ -12,6 +12,13 @@ crate. The two are released together and are meant to be a matching pair; from
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-29
+
+`check_proof` can now write an LRAT certificate, so that an UNSAT answer need not rest
+on this package: a checker that is itself verified can check the certificate in turn.
+Everything else works as in 0.1.11. In Rust, ask for `dratify = "0.2"`: Cargo does not
+go from 0.1 to 0.2 on its own.
+
 ### Added
 
 - **LRAT output.** `check_proof(formula, proof, lrat="proof.lrat")` writes a
@@ -33,6 +40,8 @@ crate. The two are released together and are meant to be a matching pair; from
   modules, and fails if any native test skips. The native halves of the 0.1.11
   fix tests had skipped on every CI run since they were added.
 - A new `msrv` job checks the crate on its declared `rust-version`.
+- `tests/build_native.sh` gives cdclkit's engine this crate as a path. It used a
+  `[patch]`, which Cargo ignores once the minor version changes.
 - A release runs `cargo test` before either registry publishes, and ends by
   creating the GitHub Release from the version's section of this file.
 
@@ -517,7 +526,8 @@ Initial release: a DRAT/DRUP proof checker that installs anywhere.
   same rules.
 - Tokenless publishing to both registries via Trusted Publishing.
 
-[Unreleased]: https://github.com/carlok/dratify/compare/v0.1.11...HEAD
+[Unreleased]: https://github.com/carlok/dratify/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/carlok/dratify/compare/v0.1.11...v0.2.0
 [0.1.11]: https://github.com/carlok/dratify/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/carlok/dratify/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/carlok/dratify/compare/v0.1.8...v0.1.9
