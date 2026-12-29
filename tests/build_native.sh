@@ -8,8 +8,8 @@
 # Python through cdclkit-native, which embeds the crate. CI used to
 # `pip install cdclkit-native` from PyPI, which embeds whatever crate version
 # was last *released* -- so a change to rust/ was never compared against the
-# Python checker until after it shipped. Building with a [patch] pointing at
-# rust/ compares the two implementations as they are in this commit.
+# Python checker until after it shipped. Building it on rust/ compares the two
+# implementations as they are in this commit.
 #
 # Needs: git, a Rust toolchain, network access. Installs into the current
 # Python environment.
@@ -20,14 +20,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 git clone --quiet --depth 1 https://github.com/carlok/cdclkit.git "$work/cdclkit"
-cat >> "$work/cdclkit/native/Cargo.toml" <<TOML
 
-[patch.crates-io]
-dratify = { path = "$here/rust" }
-TOML
+# A path and not a [patch]: Cargo ignores a patch, with only a warning, when its
+# version does not fit the one cdclkit asks for, and 0.2.0 does not fit "0.1.11".
+sed -i.orig "s|^dratify = .*|dratify = { path = \"$here/rust\" }|" "$work/cdclkit/native/Cargo.toml"
 
-# Cargo.lock pins the registry's dratify, and a [patch] whose version differs
-# from the locked one is silently *unused* -- Cargo only warns. Re-resolve.
+# Cargo.lock still names the registry's dratify. Re-resolve.
 (cd "$work/cdclkit/native" && cargo update --quiet -p dratify)
 
 # Prove the crate that will be built is this one, not the registry's. Without
